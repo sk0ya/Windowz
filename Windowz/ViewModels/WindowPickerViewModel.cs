@@ -410,9 +410,11 @@ public partial class WindowPickerViewModel : ObservableObject
 
                 if (ext is ".cmd" or ".bat")
                 {
+                    // cmd /c は条件次第で先頭と末尾の引用符を剥がすため、引数に引用符があると
+                    // コマンドが壊れる。/s を付けて全体を引用符で包み、剥がされるのを外側だけにする。
                     var args = string.IsNullOrEmpty(app.Arguments)
-                        ? $"/c \"{app.Path}\""
-                        : $"/c \"{app.Path}\" {app.Arguments}";
+                        ? $"/s /c \"\"{app.Path}\"\""
+                        : $"/s /c \"\"{app.Path}\" {app.Arguments}\"";
                     return new ProcessStartInfo
                     {
                         FileName = "cmd.exe",
@@ -456,13 +458,19 @@ public partial class WindowPickerViewModel : ObservableObject
                 return;
             }
 
-            // Snapshot existing window handles before launch
+            // Snapshot existing window handles before launch.
+            // 待機中の走査はハンドル・PID・実行パスだけで足りるので軽量パスで行い、
+            // アイコンと昇格情報は採用した 1 件だけ最後に解決する。
             var existingHandles = new HashSet<IntPtr>(
-                _windowManager.EnumerateWindows(resolveIconAndElevation: true).Select(w => w.Handle));
+                _windowManager.EnumerateWindows(resolveIconAndElevation: false).Select(w => w.Handle));
 
             var startInfo = BuildStartInfo(app, type);
 
-            Process.Start(startInfo);
+            int launchedProcessId = 0;
+            using (var launched = Process.Start(startInfo))
+            {
+                try { launchedProcessId = launched?.Id ?? 0; } catch { }
+            }
 
             // Batch scripts are never embedded — just launch and close picker
             if (type == QuickLaunchType.BatchScript)
@@ -478,20 +486,26 @@ public partial class WindowPickerViewModel : ObservableObject
             for (int i = 0; i < 100; i++)
             {
                 await Task.Delay(100, ct);
-                var current = _windowManager.EnumerateWindows(resolveIconAndElevation: true);
+                var current = _windowManager.EnumerateWindows(resolveIconAndElevation: false);
                 if (expectsExplorerWindow)
                 {
                     var candidates = current
                         .Where(w => !existingHandles.Contains(w.Handle))
                         .ToList();
 
-                    firstDetectedWindow ??= candidates.FirstOrDefault();
+                    // 合成が安定する前の Explorer ウィンドウはクラス名が違うことがあるため、
+                    // explorer プロセスのものに限って控えておく（無関係なアプリの窓を拾わない）。
+                    firstDetectedWindow ??= candidates.FirstOrDefault(w =>
+                        string.Equals(w.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase));
                     newWindow = candidates.FirstOrDefault(w => w.IsExplorer);
                 }
                 else
                 {
+                    // 待っている間に別のアプリが開いたウィンドウを横取りしないよう、
+                    // 起動したアプリのものと分かるウィンドウだけを採用する。
                     newWindow = current.FirstOrDefault(w =>
-                        !existingHandles.Contains(w.Handle));
+                        !existingHandles.Contains(w.Handle) &&
+                        IsWindowOfLaunchedApp(w, type, app.Path, launchedProcessId));
                 }
 
                 if (newWindow != null)
@@ -504,7 +518,7 @@ public partial class WindowPickerViewModel : ObservableObject
                 newWindow = firstDetectedWindow;
 
             if (newWindow == null)
-                newWindow = FindQuickLaunchFallbackWindow(app.Path, expectsExplorerWindow, existingHandles);
+                newWindow = FindQuickLaunchFallbackWindow(app.Path, type, expectsExplorerWindow, existingHandles);
 
             if (newWindow == null)
                 return;
@@ -542,21 +556,48 @@ public partial class WindowPickerViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// 新しく現れたウィンドウが、QuickLaunch で起動したアプリのものとみなせるか。
+    /// 実行ファイルを直接起動した場合は PID・実行パス・プロセス名で照合する。
+    /// ファイル（関連付けで開くアプリが不明）とコンソール（ウィンドウはターミナル側のプロセス）は
+    /// 照合する手掛かりが無いため、新しいウィンドウなら採用する。
+    /// </summary>
+    private static bool IsWindowOfLaunchedApp(
+        WindowInfo window,
+        QuickLaunchType type,
+        string launchPath,
+        int launchedProcessId)
+    {
+        if (type is QuickLaunchType.File or QuickLaunchType.ConsoleApp)
+            return true;
+
+        if (launchedProcessId != 0 && window.ProcessId == launchedProcessId)
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(window.ExecutablePath) && PathEquals(window.ExecutablePath!, launchPath))
+            return true;
+
+        string? targetProcessName = TryGetProcessName(launchPath);
+        return !string.IsNullOrWhiteSpace(targetProcessName) &&
+               string.Equals(window.ProcessName, targetProcessName, StringComparison.OrdinalIgnoreCase);
+    }
+
     private WindowInfo? FindQuickLaunchFallbackWindow(
         string launchPath,
+        QuickLaunchType type,
         bool expectsExplorerWindow,
         HashSet<IntPtr> existingHandles)
     {
-        var windows = _windowManager.EnumerateWindows(resolveIconAndElevation: true);
+        var windows = _windowManager.EnumerateWindows(resolveIconAndElevation: false);
         var newCandidates = windows.Where(w => !existingHandles.Contains(w.Handle)).ToList();
         string? targetProcessName = TryGetProcessName(launchPath);
 
+        // 見つからないときに無関係なウィンドウ（一覧の先頭）を埋め込まないよう、
+        // どの段階でも起動したアプリと結び付く候補だけを返す。
         if (expectsExplorerWindow)
         {
             return newCandidates.FirstOrDefault(w => w.IsExplorer)
-                ?? windows.FirstOrDefault(w => w.IsExplorer)
-                ?? newCandidates.FirstOrDefault()
-                ?? windows.FirstOrDefault();
+                ?? windows.FirstOrDefault(w => w.IsExplorer);
         }
 
         var byPath = newCandidates.FirstOrDefault(w =>
@@ -576,7 +617,9 @@ public partial class WindowPickerViewModel : ObservableObject
                        string.Equals(w.ProcessName, targetProcessName, StringComparison.OrdinalIgnoreCase));
         }
 
-        return newCandidates.FirstOrDefault() ?? windows.FirstOrDefault();
+        return type is QuickLaunchType.File or QuickLaunchType.ConsoleApp
+            ? newCandidates.FirstOrDefault()
+            : null;
     }
 
     private static bool PathEquals(string left, string right)
@@ -636,7 +679,7 @@ public partial class WindowPickerViewModel : ObservableObject
 
             // 起動前のウィンドウハンドルをスナップショット
             var existingHandles = new HashSet<IntPtr>(
-                _windowManager.EnumerateWindows(resolveIconAndElevation: true).Select(w => w.Handle));
+                _windowManager.EnumerateWindows(resolveIconAndElevation: false).Select(w => w.Handle));
 
             // 全アプリ起動（バッチスクリプトは除外）
             var launchedApps = new List<QuickLaunchAppSetting>();
@@ -646,7 +689,7 @@ public partial class WindowPickerViewModel : ObservableObject
                 if (type == QuickLaunchType.BatchScript) continue;
                 try
                 {
-                    Process.Start(BuildStartInfo(app, type));
+                    using var _ = Process.Start(BuildStartInfo(app, type));
                     launchedApps.Add(app);
                 }
                 catch (Exception ex)
@@ -663,7 +706,7 @@ public partial class WindowPickerViewModel : ObservableObject
             {
                 await Task.Delay(100, ct);
 
-                var newWindows = _windowManager.EnumerateWindows(resolveIconAndElevation: true)
+                var newWindows = _windowManager.EnumerateWindows(resolveIconAndElevation: false)
                     .Where(w => !existingHandles.Contains(w.Handle))
                     .ToList();
 
@@ -708,7 +751,8 @@ public partial class WindowPickerViewModel : ObservableObject
             {
                 RefreshWindowList();
                 var windowInfos = foundWindows
-                    .Select(w => _availableWindows.FirstOrDefault(aw => aw.Handle == w.Handle) ?? w)
+                    .Select(w => _availableWindows.FirstOrDefault(aw => aw.Handle == w.Handle)
+                        ?? WindowInfo.WithResolvedDisplayInfo(w))
                     .ToList();
                 TileGroupWindowsReady?.Invoke(this, windowInfos);
                 Cancelled?.Invoke(this, EventArgs.Empty);

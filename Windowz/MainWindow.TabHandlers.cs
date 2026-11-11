@@ -219,8 +219,27 @@ public partial class MainWindow
             if (selected.Count == 0)
             {
                 tab.IsMultiSelected = true;
+                _contextMenuAutoSelectedTab = tab;
             }
         }
+    }
+
+    // 右クリックでメニューのためだけに選択したタブ。メニューを閉じたら選択を戻す。
+    // 残しておくと、次の Ctrl+クリックで意図しないタブが複数選択に混ざる。
+    private Models.TabItem? _contextMenuAutoSelectedTab;
+
+    private void TabContextMenu_Closed(object sender, RoutedEventArgs e)
+    {
+        var tab = _contextMenuAutoSelectedTab;
+        _contextMenuAutoSelectedTab = null;
+        if (tab == null)
+            return;
+
+        // タイル表示など選択を使う操作が選択を消費した後なら何もしない。
+        // まだ自分だけが選ばれている状態なら、自動で付けた選択を外す。
+        var selected = _tabManager.GetMultiSelectedTabs();
+        if (selected.Count == 1 && selected[0] == tab)
+            tab.IsMultiSelected = false;
     }
 
     private void CloseTab_Click(object sender, RoutedEventArgs e)

@@ -235,7 +235,7 @@
                     MouseDown="TabItem_MouseDown"
                     Tag="{Binding}">
                 <Border.ContextMenu>
-                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened">
+                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened" Closed="TabContextMenu_Closed">
                         <MenuItem Header="Startup に登録" Click="ToggleStartup_Click" Tag="{Binding}"/>
                         <MenuItem Header="QuickLaunch に登録" Click="ToggleQuickLaunch_Click" Tag="{Binding}"/>
                         <Separator Tag="RegistrationSep"/>
@@ -296,7 +296,7 @@
                     MouseDown="TabItem_MouseDown"
                     Tag="{Binding}">
                 <Border.ContextMenu>
-                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened">
+                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened" Closed="TabContextMenu_Closed">
                         <MenuItem Header="Startup に登録" Click="ToggleStartup_Click" Tag="{Binding}"/>
                         <MenuItem Header="QuickLaunch に登録" Click="ToggleQuickLaunch_Click" Tag="{Binding}"/>
                         <Separator Tag="RegistrationSep"/>
@@ -364,7 +364,7 @@
                     HorizontalAlignment="Center"
                     Padding="8,6">
                 <Border.ContextMenu>
-                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened">
+                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened" Closed="TabContextMenu_Closed">
                         <MenuItem Header="Startup に登録" Click="ToggleStartup_Click" Tag="{Binding}"/>
                         <MenuItem Header="QuickLaunch に登録" Click="ToggleQuickLaunch_Click" Tag="{Binding}"/>
                         <Separator Tag="RegistrationSep"/>

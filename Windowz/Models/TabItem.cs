@@ -50,6 +50,16 @@ public partial class TabItem : ObservableObject
     [ObservableProperty]
     private bool _isLaunchedAtStartup;
 
+    /// <summary>
+    /// スタートアップで起動したアプリのウィンドウが見つからず、起動前から開いていた
+    /// 同じアプリのウィンドウを代わりに取り込んだとき true。
+    /// ユーザーが元から開いていたウィンドウなので、終了時に「スタートアップ分」として閉じない。
+    /// </summary>
+    public bool IsAdoptedExistingWindow { get; set; }
+
+    /// <summary>終了時の「スタートアップ分だけ閉じる」の対象か。</summary>
+    public bool ShouldCloseAsStartupApp => IsLaunchedAtStartup && !IsAdoptedExistingWindow;
+
     [ObservableProperty]
     private string? _customTitle;
 

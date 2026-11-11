@@ -132,6 +132,7 @@ public partial class MainWindow : Window
         };
 
         _tabManager.CloseWindRequested += (s, e) => { Close(); };
+        _tabManager.TabRemoved += OnTabRemoved;
 
         // QuickLaunch タイルグループ起動をピッカーVMのタイル起動ロジックに委譲
         var quickLaunchVm = App.GetService<ViewModels.QuickLaunchSettingsViewModel>();
@@ -177,6 +178,7 @@ public partial class MainWindow : Window
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         _hotkeyManager.Initialize(this, _settingsManager);
+        UpdateHotkeyForegroundState(NativeMethods.GetForegroundWindow());
         SetupExternalDragHooks();
     }
 
@@ -212,42 +214,34 @@ public partial class MainWindow : Window
 
         bool startupOnly = setting == "StartupOnly";
         var tabsSnapshot = _tabManager.Tabs.ToList();
-        var pidsToWait = new HashSet<int>();
+        // プロセスの終了ではなくウィンドウが閉じたことを待つ。フォルダーウィンドウ（シェルの
+        // explorer.exe）や複数ウィンドウを持つアプリはウィンドウを閉じてもプロセスが残るため、
+        // プロセスで待つと毎回タイムアウトまで待たされる。
+        var windowsToWait = new HashSet<IntPtr>();
         var tabIdsToWait = new HashSet<Guid>();
 
         foreach (var tab in tabsSnapshot)
         {
             bool isEmbeddedTab = !tab.IsContentTab && !tab.IsWebTab;
-            bool shouldWaitByPid = isEmbeddedTab && (!startupOnly || tab.IsLaunchedAtStartup);
+            bool shouldCloseWindow = isEmbeddedTab && (!startupOnly || tab.ShouldCloseAsStartupApp);
 
-            if (shouldWaitByPid)
+            if (shouldCloseWindow)
             {
-                int processId = 0;
-
-                if (_tabManager.IsExternallyManagedTab(tab) && tab.Window?.ProcessId is int managedPid)
-                {
-                    processId = managedPid;
-                }
-                else
+                if (!_tabManager.IsExternallyManagedTab(tab) ||
+                    tab.Window?.Handle is not IntPtr hwnd ||
+                    hwnd == IntPtr.Zero)
                 {
                     tabIdsToWait.Add(tab.Id);
                     TryRemoveTab(tab);
                     continue;
                 }
 
-                if (tab.Window?.Handle is IntPtr hwnd && hwnd != IntPtr.Zero)
-                {
-                    NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
-                }
+                NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
 
-                if (processId != 0 && IsProcessRunning(processId))
-                {
-                    pidsToWait.Add(processId);
-                }
+                if (NativeMethods.IsWindow(hwnd))
+                    windowsToWait.Add(hwnd);
                 else
-                {
                     tabIdsToWait.Add(tab.Id);
-                }
 
                 continue;
             }
@@ -258,9 +252,9 @@ public partial class MainWindow : Window
         }
 
         tabIdsToWait.RemoveWhere(tabId => !_tabManager.Tabs.Any(t => t.Id == tabId));
-        pidsToWait.RemoveWhere(pid => !IsProcessRunning(pid));
+        windowsToWait.RemoveWhere(hwnd => !NativeMethods.IsWindow(hwnd));
 
-        if (pidsToWait.Count == 0 && tabIdsToWait.Count == 0)
+        if (windowsToWait.Count == 0 && tabIdsToWait.Count == 0)
             return false;
 
         e.Cancel = true;
@@ -269,22 +263,12 @@ public partial class MainWindow : Window
         _closeWaitCts?.Cancel();
         _closeWaitCts?.Dispose();
         _closeWaitCts = new CancellationTokenSource();
-        _ = WaitForCloseTargetsAsync(pidsToWait, tabIdsToWait, _closeWaitCts.Token);
+        _ = WaitForCloseTargetsAsync(windowsToWait, tabIdsToWait, _closeWaitCts.Token);
         return true;
     }
 
-    private static bool IsProcessRunning(int pid)
-    {
-        try
-        {
-            using var proc = Process.GetProcessById(pid);
-            return !proc.HasExited;
-        }
-        catch { return false; }
-    }
-
     private async Task WaitForCloseTargetsAsync(
-        HashSet<int> pidsToWait,
+        HashSet<IntPtr> windowsToWait,
         HashSet<Guid> tabIdsToWait,
         CancellationToken cancellationToken)
     {
@@ -296,10 +280,10 @@ public partial class MainWindow : Window
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                pidsToWait.RemoveWhere(pid => !IsProcessRunning(pid));
+                windowsToWait.RemoveWhere(hwnd => !NativeMethods.IsWindow(hwnd));
                 tabIdsToWait.RemoveWhere(tabId => !_tabManager.Tabs.Any(t => t.Id == tabId));
 
-                if (pidsToWait.Count == 0 && tabIdsToWait.Count == 0)
+                if (windowsToWait.Count == 0 && tabIdsToWait.Count == 0)
                     break;
 
                 await Task.Delay(100, cancellationToken);
@@ -339,7 +323,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PerformShutdownCleanup()
+    /// <summary>
+    /// サインアウト・シャットダウン時の後始末。Windows が各アプリを閉じていくため、
+    /// 「終了時に閉じる」設定にかかわらず管理を解除するだけにして、強制終了はしない。
+    /// </summary>
+    internal void PerformSessionEndCleanup()
+    {
+        PerformShutdownCleanup(releaseOnly: true);
+    }
+
+    private void PerformShutdownCleanup(bool releaseOnly = false)
     {
         if (_isCleanupCompleted)
             return;
@@ -358,6 +351,7 @@ public partial class MainWindow : Window
         _closeWaitCts = null;
 
         _settingsManager.TabHeaderPositionChanged -= OnTabHeaderPositionChanged;
+        _tabManager.TabRemoved -= OnTabRemoved;
 
         if (_commandPaletteWindow != null)
         {
@@ -396,7 +390,7 @@ public partial class MainWindow : Window
 
         try
         {
-            _viewModel.Cleanup();
+            _viewModel.Cleanup(releaseOnly);
         }
         catch (Exception ex)
         {

@@ -18,7 +18,7 @@ public partial class TabManager
             .Where(t => t.IsContentTab || t.IsWebTab || t.Window != null)
             .ToList();
 
-        if (candidates.Count < 2 || candidates.Count > 4)
+        if (!CanTileTogether(candidates))
             return null;
 
         // 既存タイルから解除
@@ -58,7 +58,7 @@ public partial class TabManager
             .Where(t => t.IsContentTab || t.IsWebTab || t.Window != null)
             .ToList();
 
-        if (candidates.Count < 2 || candidates.Count > 4)
+        if (!CanTileTogether(candidates))
             return null;
 
         // 既存タイルから解除
@@ -141,6 +141,7 @@ public partial class TabManager
             var existingTile = anchor.TileLayout;
             if (existingTile.Tabs.Count >= 4) return null;
             if (existingTile.Tabs.Contains(tabToAdd)) return null;
+            if (!CanTileTogether([.. existingTile.Tabs, tabToAdd])) return null;
 
             // 追加タブが別タイルに属していれば先に解除
             if (tabToAdd.TileLayout != null)
@@ -155,6 +156,16 @@ public partial class TabManager
 
         // anchor がタイル未参加 → 新規タイルを作成
         return TileSpecificTabs([anchor, tabToAdd]);
+    }
+
+    /// <summary>
+    /// タイルにできる組み合わせか。2〜4 タブで、設定などのコンテンツタブは 1 つまで
+    /// （コンテンツタブの表示領域は 1 つしかなく、2 つ目のスロットが空白になるため）。
+    /// </summary>
+    private static bool CanTileTogether(IReadOnlyCollection<TabItem> tabs)
+    {
+        return tabs.Count is >= 2 and <= 4 &&
+               tabs.Count(t => t.IsContentTab) <= 1;
     }
 
     private void ReleaseTileInternal(TileLayout tile)

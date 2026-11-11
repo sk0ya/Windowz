@@ -12,6 +12,8 @@ namespace WindowzTabManager;
 public partial class App : Application
 {
     private readonly IServiceProvider _serviceProvider;
+    // 所有している（＝自分が最初のインスタンスである）ときだけ保持する。
+    // 所有していない Mutex に ReleaseMutex を呼ぶと例外になるため。
     private Mutex? _instanceMutex;
 
     internal static SettingsManager SettingsManager => GetService<SettingsManager>();
@@ -81,18 +83,24 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        _instanceMutex = new Mutex(true, "WindowzTabManager_SingleInstance", out bool createdNew);
+        var instanceMutex = new Mutex(true, "WindowzTabManager_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
+            instanceMutex.Dispose();
             ActivateExistingInstance();
-            _instanceMutex.Dispose();
             Shutdown();
             return;
         }
+        _instanceMutex = instanceMutex;
 
-        // Register last-resort cleanup for abnormal exit (e.g. unhandled exceptions).
-        // Note: This does NOT fire when the process is killed via Process.Kill/taskkill.
-        AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+        // 想定外の例外でアプリごと落ちると、非表示・最小化にした管理ウィンドウが
+        // そのまま取り残される。記録して処理を続ける。
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+
+        // サインアウト・シャットダウンでは Window.Closing が来ない。
+        // Windows がアプリを閉じていくので、ここでは管理を解除するだけにする（強制終了しない）。
+        SessionEnding += OnSessionEnding;
 
         var settingsManager = _serviceProvider.GetRequiredService<SettingsManager>();
         var settings = settingsManager.Settings;
@@ -100,6 +108,10 @@ public partial class App : Application
         // Re-launch as admin if the setting is enabled and we're not already elevated
         if (settings.RunAsAdmin && !IsRunningAsAdmin())
         {
+            // 昇格後のプロセスが起動したとき、まだこちらが Mutex を握っていると
+            // 「二重起動」と判定されて終了してしまうため、先に手放す。
+            ReleaseInstanceMutex();
+
             try
             {
                 var exePath = Environment.ProcessPath;
@@ -186,41 +198,73 @@ public partial class App : Application
         mainWindow.Focus();
     }
 
-    private void OnProcessExit(object? sender, EventArgs e)
+    private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
     {
         try
         {
-            var tabManager = _serviceProvider.GetService<TabManager>();
-            if (tabManager == null)
-                return;
+            if (Current?.MainWindow is MainWindow mainWindow)
+                mainWindow.PerformSessionEndCleanup();
+        }
+        catch (Exception ex)
+        {
+            WriteErrorLog("SessionEnding", ex);
+        }
+    }
 
-            var pids = tabManager.GetTrackedProcessIds();
-            foreach (var pid in pids)
-            {
-                try
-                {
-                    using var proc = Process.GetProcessById(pid);
-                    if (!proc.HasExited)
-                    {
-                        proc.Kill();
-                    }
-                }
-                catch
-                {
-                    // Process already exited or access denied.
-                }
-            }
+    private void OnDispatcherUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
+    {
+        WriteErrorLog("Dispatcher", e.Exception);
+        e.Handled = true;
+    }
+
+    private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        WriteErrorLog("UnobservedTask", e.Exception);
+        e.SetObserved();
+    }
+
+    private static void WriteErrorLog(string source, Exception ex)
+    {
+        try
+        {
+            string dir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WindowzTabManager",
+                "logs");
+            System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.AppendAllText(
+                System.IO.Path.Combine(dir, "error.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{source}] {ex}{Environment.NewLine}");
         }
         catch
         {
-            // Best-effort cleanup.
+            // ログの失敗で処理を止めない
         }
+
+        Debug.WriteLine($"[{source}] {ex}");
+    }
+
+    private void ReleaseInstanceMutex()
+    {
+        if (_instanceMutex == null)
+            return;
+
+        try
+        {
+            _instanceMutex.ReleaseMutex();
+        }
+        catch (ApplicationException)
+        {
+            // 別スレッドからの解放などで所有していない場合
+        }
+
+        _instanceMutex.Dispose();
+        _instanceMutex = null;
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _instanceMutex?.ReleaseMutex();
-        _instanceMutex?.Dispose();
+        ReleaseInstanceMutex();
         base.OnExit(e);
     }
 

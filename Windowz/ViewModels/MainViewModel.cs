@@ -12,6 +12,7 @@ public partial class MainViewModel : ObservableObject
     private readonly HotkeyManager _hotkeyManager;
     private readonly WindowPickerViewModel _windowPickerViewModel;
     private readonly SettingsManager _settingsManager;
+    private readonly ProcessTracker _processTracker;
 
     public ObservableCollection<TabItem> Tabs => _tabManager.Tabs;
     public ObservableCollection<TabGroup> Groups => _tabManager.Groups;
@@ -58,8 +59,10 @@ public partial class MainViewModel : ObservableObject
         TabManager tabManager,
         HotkeyManager hotkeyManager,
         WindowPickerViewModel windowPickerViewModel,
-        SettingsManager settingsManager)
+        SettingsManager settingsManager,
+        ProcessTracker processTracker)
     {
+        _processTracker = processTracker;
         _windowManager = windowManager;
         _tabManager = tabManager;
         _hotkeyManager = hotkeyManager;
@@ -169,7 +172,7 @@ public partial class MainViewModel : ObservableObject
         _tabManager.RemoveTabFromGroup(tab);
     }
 
-    public void Cleanup()
+    public void Cleanup(bool releaseOnly = false)
     {
         // Stop the window picker timer first to prevent UI updates during cleanup
         _windowPickerViewModel.Stop();
@@ -178,7 +181,7 @@ public partial class MainViewModel : ObservableObject
         _tabManager.ActiveTabChanged -= OnActiveTabChanged;
         _hotkeyManager.HotkeyPressed -= OnHotkeyPressed;
 
-        switch (_settingsManager.Settings.CloseWindowsOnExit)
+        switch (releaseOnly ? "None" : _settingsManager.Settings.CloseWindowsOnExit)
         {
             case "All":
                 _tabManager.CloseAllTabs();

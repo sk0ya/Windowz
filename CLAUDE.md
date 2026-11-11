@@ -11,9 +11,16 @@ dotnet restore Windowz/WindowzTabManager.csproj
 # Build
 dotnet build Windowz/WindowzTabManager.csproj
 
-# Run (manual testing only — no automated tests exist)
+# Run
 dotnet run --project Windowz/WindowzTabManager.csproj
+
+# Tests (custom runner, not xUnit — Program.cs lists every test; add new ones there)
+dotnet run --project tests/WindowzTabManager.Tests
 ```
+
+The integration tests create real Win32 windows. A few of them call `SetForegroundWindow`, which Windows refuses
+while another process holds the foreground lock (e.g. when run from a background session), so a foreground-related
+failure there is environmental. If a running Windowz locks `bin/`, build to another folder with `-o <dir>`.
 
 All source lives under `Windowz/`. The `CodeSample/` directory is excluded from the build (see `.csproj`).
 
@@ -47,7 +54,15 @@ Key singletons registered:
 
 ### Window Embedding Strategy
 
-`WindowManager.TryManageWindow` saves the target window's original rect and state. When a tab is activated, `MainWindow.UpdateManagedWindowLayout` calls `WindowManager.ActivateManagedWindow` with pixel-precise coordinates derived from `WindowHostContainer.TranslatePoint` + DPI scale. Inactive managed windows are minimized (not hidden) so the taskbar still shows them.
+`WindowManager.TryManageWindow` saves the target window's original rect and state. When a tab is activated, `MainWindow.UpdateManagedWindowLayout` calls `WindowManager.ActivateManagedWindow` with pixel-precise coordinates derived from `WindowHostContainer.TranslatePoint` + DPI scale. Inactive managed windows are minimized (not hidden) so the taskbar still shows them — except windows hidden from the taskbar (`HideFromTaskbar`), which are `SW_HIDE`d. `TryManageWindow` records the original `WINDOWPLACEMENT` (not `GetWindowRect`, which is meaningless while minimized/maximized) and `ReleaseManagedWindow` restores it.
+
+### Exit and process termination
+
+Closing windows on exit (`CloseWindowsOnExit`) posts `WM_CLOSE` and force-kills only processes that have **no other visible top-level window** (`TabManager.CanForceKillAfterClose`). Folder windows live in the shell's `explorer.exe`, and Chrome/Excel host many windows in one process — killing by PID took the taskbar or unrelated windows down with it. The exit wait watches the *windows* closing, not the process exiting. On sign-out/shutdown (`SessionEnding`; `Closing` is not raised) Windowz only releases windows and never kills. A startup app whose own window was not found and that adopted a pre-existing window is marked `IsAdoptedExistingWindow` and is not closed as a "startup" app.
+
+### Hotkeys
+
+`RegisterHotKey` is system-wide, so `HotkeyManager` keeps hotkeys registered with the OS only while Windowz or a managed window (or its dialog) is foreground (`SetForegroundActive`, driven by the foreground WinEvent hook), and while not recording a key in settings (`SetSuspendedForRecording`).
 
 `MainWindow` hooks `WndProc` via `HwndSource` to:
 - Remove the DWM accent border (`WM_NCCALCSIZE`).

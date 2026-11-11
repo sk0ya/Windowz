@@ -24,6 +24,12 @@ public partial class MainViewModel
             // 残りはポーリングループで柔軟に対応する）
             await Task.Delay(200);
 
+            // FindStartupWindowsAsync は検出済みハンドルを preExistingWindows に足していくため、
+            // 「起動前から開いていたか」の判定には呼び出し前の写しを使う。
+            var windowsOpenBeforeLaunch = preExistingWindows != null
+                ? new HashSet<IntPtr>(preExistingWindows)
+                : new HashSet<IntPtr>();
+
             // 全プロセスのウィンドウを検出。以前は起動アプリごとに独立したポーリング
             // ループを並列実行しており、ティックごとに EnumerateWindows を N 回重複して
             // 呼んでいた（デスクトップ全体の走査を N 倍に増幅していた）。
@@ -43,6 +49,9 @@ public partial class MainViewModel
                     if (tab != null)
                     {
                         tab.IsLaunchedAtStartup = true;
+                        tab.IsAdoptedExistingWindow = windowsOpenBeforeLaunch.Contains(windowInfo.Handle);
+                        if (!tab.IsAdoptedExistingWindow)
+                            _processTracker.Add(windowInfo.ProcessId);
                         if (config.HideFromTaskbar && tab.Window?.Handle is IntPtr h && h != IntPtr.Zero)
                         {
                             _windowManager.ApplyTaskbarVisibility(h, hide: true);

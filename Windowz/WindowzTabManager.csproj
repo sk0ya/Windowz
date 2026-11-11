@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <Resource Include="Windowz.ico" />
+    <InternalsVisibleTo Include="WindowzTabManager.Tests" />
   </ItemGroup>
 
   <ItemGroup>

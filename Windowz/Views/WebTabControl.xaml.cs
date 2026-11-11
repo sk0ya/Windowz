@@ -32,7 +32,12 @@ public partial class WebTabControl : UserControl, IDisposable
         if (_isInitialized || _isDisposed) return;
 
         var env = await _envService.GetEnvironmentAsync();
+        if (_isDisposed) return;
+
         await WebView.EnsureCoreWebView2Async(env);
+
+        // 初期化を待っている間にタブが閉じられた場合
+        if (_isDisposed || WebView.CoreWebView2 == null) return;
 
         WebView.CoreWebView2.PermissionRequested += (s, e) =>
         {
@@ -47,6 +52,7 @@ public partial class WebTabControl : UserControl, IDisposable
         {
             Dispatcher.Invoke(() =>
             {
+                if (_isDisposed || WebView.CoreWebView2 == null) return;
                 TitleChanged?.Invoke(this, WebView.CoreWebView2.DocumentTitle);
             });
         };
@@ -55,6 +61,7 @@ public partial class WebTabControl : UserControl, IDisposable
         {
             Dispatcher.Invoke(() =>
             {
+                if (_isDisposed || WebView.CoreWebView2 == null) return;
                 var source = WebView.CoreWebView2.Source;
                 UrlTextBox.Text = source;
                 UrlChanged?.Invoke(this, source);
@@ -103,8 +110,9 @@ public partial class WebTabControl : UserControl, IDisposable
         };
 
         _isInitialized = true;
-        UrlTextBox.Text = url;
-        WebView.CoreWebView2.Navigate(url);
+        var navigableUrl = WebAddressInput.ToNavigableUrl(url);
+        UrlTextBox.Text = navigableUrl;
+        WebView.CoreWebView2.Navigate(navigableUrl);
 
         // 初期化完了後、WebView にフォーカスを移す
         await Dispatcher.InvokeAsync(() => WebView.Focus(),
@@ -113,24 +121,15 @@ public partial class WebTabControl : UserControl, IDisposable
 
     public void Navigate(string urlOrSearch)
     {
-        if (!_isInitialized || _isDisposed) return;
+        if (!_isInitialized || _isDisposed || WebView.CoreWebView2 == null) return;
 
-        if (Uri.TryCreate(urlOrSearch, UriKind.Absolute, out var uri) &&
-            (uri.Scheme == "http" || uri.Scheme == "https"))
+        try
         {
-            WebView.CoreWebView2.Navigate(urlOrSearch);
+            WebView.CoreWebView2.Navigate(WebAddressInput.ToNavigableUrl(urlOrSearch));
         }
-        else if (urlOrSearch.Contains('.') && !urlOrSearch.Contains(' '))
+        catch (ArgumentException ex)
         {
-            var url = urlOrSearch.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                ? urlOrSearch
-                : "https://" + urlOrSearch;
-            WebView.CoreWebView2.Navigate(url);
-        }
-        else
-        {
-            WebView.CoreWebView2.Navigate(
-                $"https://www.google.com/search?q={Uri.EscapeDataString(urlOrSearch)}");
+            System.Diagnostics.Debug.WriteLine($"Navigate failed: {ex.Message}");
         }
     }
 

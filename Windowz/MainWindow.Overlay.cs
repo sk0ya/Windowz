@@ -212,6 +212,26 @@ public partial class MainWindow
             case "ArrangeTopmostWindows":
                 App.GetService<WindowManager>().ArrangeTopmostWindows();
                 break;
+            case "TileSelectedTabs":
+                var tile = _tabManager.TileSelectedTabs();
+                if (tile == null)
+                {
+                    _tabManager.ClearMultiSelection();
+                    _viewModel.StatusMessage = "タイル表示できませんでした";
+                    break;
+                }
+
+                UpdateManagedWindowLayout(activate: true);
+                _viewModel.StatusMessage = $"タイル表示: {tile.Tabs.Count} タブ";
+                break;
+            case "ReleaseTile":
+                if (_tabManager.ActiveTab?.TileLayout is { } activeTile)
+                {
+                    _tabManager.ReleaseTile(activeTile);
+                    UpdateManagedWindowLayout(activate: true);
+                    _viewModel.StatusMessage = "タイル表示を解除しました";
+                }
+                break;
         }
     }
 

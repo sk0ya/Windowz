@@ -297,7 +297,7 @@ public partial class MainWindow
 
     #region Web Tabs
 
-    private async void ShowWebTab(Guid? tabId)
+    private void ShowWebTab(Guid? tabId)
     {
         if (tabId == null) return;
 
@@ -311,32 +311,11 @@ public partial class MainWindow
                 current.Visibility = Visibility.Collapsed;
         }
 
-        // Get or create the WebTabControl for this tab
+        // Get or create the WebTabControl for this tab.
+        // 初期化（WebView2 の起動）は待たずに表示を確定させる。待ってから表示すると、
+        // 待っている間に別のタブへ切り替えたとき古い要求が後から表示を上書きする。
         if (!_webTabControls.TryGetValue(tabId.Value, out var control))
-        {
-            var envService = App.GetService<WebViewEnvironmentService>();
-            control = new WebTabControl(tabId.Value, envService);
-
-            control.TitleChanged += (s, title) =>
-            {
-                tab.Title = title;
-            };
-            control.UrlChanged += (s, url) =>
-            {
-                tab.WebUrl = url;
-            };
-            control.FaviconChanged += (s, icon) =>
-            {
-                if (icon != null)
-                    tab.Icon = icon;
-            };
-
-            _webTabControls[tabId.Value] = control;
-            _tabManager.RegisterWebTabControl(tabId.Value, control);
-            WebTabContainer.Children.Add(control);
-
-            await control.InitializeAsync(tab.WebUrl ?? "https://www.google.com");
-        }
+            control = CreateWebTabControl(tab);
 
         // タイルモードで設定された位置・サイズをリセットして全体表示に戻す
         control.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -347,6 +326,64 @@ public partial class MainWindow
         control.Visibility = Visibility.Visible;
         WebTabContainer.Visibility = Visibility.Visible;
         _currentWebTabId = tabId.Value;
+    }
+
+    private WebTabControl CreateWebTabControl(Models.TabItem tab)
+    {
+        var envService = App.GetService<WebViewEnvironmentService>();
+        var control = new WebTabControl(tab.Id, envService)
+        {
+            Visibility = Visibility.Collapsed
+        };
+
+        control.TitleChanged += (_, title) => tab.Title = title;
+        control.UrlChanged += (_, url) => tab.WebUrl = url;
+        control.FaviconChanged += (_, icon) =>
+        {
+            if (icon != null)
+                tab.Icon = icon;
+        };
+
+        _webTabControls[tab.Id] = control;
+        _tabManager.RegisterWebTabControl(tab.Id, control);
+        WebTabContainer.Children.Add(control);
+
+        _ = InitializeWebTabControlAsync(control, tab);
+        return control;
+    }
+
+    private async Task InitializeWebTabControlAsync(WebTabControl control, Models.TabItem tab)
+    {
+        try
+        {
+            await control.InitializeAsync(tab.WebUrl ?? "https://www.google.com");
+        }
+        catch (Exception ex)
+        {
+            // WebView2 ランタイム未導入・初期化中にタブを閉じた等
+            System.Diagnostics.Debug.WriteLine($"WebView2 initialization failed: {ex.Message}");
+            return;
+        }
+
+        if (!_webTabControls.TryGetValue(tab.Id, out var current) || current != control)
+            return;
+
+        // タイル・ピン留めでは初期化後に配置を確定させる
+        if (tab.TileLayout != null || _tabManager.PinnedHalf != null)
+            UpdateManagedWindowLayout(activate: false);
+    }
+
+    /// <summary>タブが閉じられたら、そのタブの WebView をビジュアルツリーごと片付ける。</summary>
+    private void OnTabRemoved(object? sender, Models.TabItem tab)
+    {
+        if (_webTabControls.Remove(tab.Id, out var control))
+        {
+            WebTabContainer.Children.Remove(control);
+            control.Dispose();
+        }
+
+        if (_currentWebTabId == tab.Id)
+            _currentWebTabId = null;
     }
 
     private void HideAllWebTabs()

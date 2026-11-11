@@ -705,9 +705,9 @@ internal static class ForegroundActivationPolicyTests
         var mgr = CreateTabManager(scope.Manager);
         try
         {
-            var active = ContentTab("Active");
-            var member = ContentTab("TileMember");
-            var outside = ContentTab("Outside");
+            var active = TileTab("Active");
+            var member = TileTab("TileMember");
+            var outside = TileTab("Outside");
             mgr.Tabs.Add(active);
             mgr.Tabs.Add(member);
             mgr.Tabs.Add(outside);
@@ -747,9 +747,9 @@ internal static class ForegroundActivationPolicyTests
         var mgr = CreateTabManager(scope.Manager);
         try
         {
-            var a = ContentTab("A");
-            var b = ContentTab("B");
-            var outside = ContentTab("Outside");
+            var a = TileTab("A");
+            var b = TileTab("B");
+            var outside = TileTab("Outside");
             mgr.Tabs.Add(a);
             mgr.Tabs.Add(b);
             mgr.Tabs.Add(outside);
@@ -848,6 +848,10 @@ internal static class ForegroundActivationPolicyTests
 
     private static Models.TabItem ContentTab(string title) =>
         new() { Title = title, ContentKey = title };
+
+    // タイル用の代用タブ（コンテンツタブはタイルに 1 つまでなので Web タブを使う）
+    private static Models.TabItem TileTab(string title) =>
+        new() { Title = title, WebUrl = "https://example.com/" + title };
 
     private sealed class TempSettingsScope : IDisposable
     {

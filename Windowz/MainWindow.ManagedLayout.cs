@@ -420,7 +420,7 @@ public partial class MainWindow
         {
             if (!_webTabControls.TryGetValue(tab.Id, out var control))
             {
-                _ = InitWebTabForTileAsync(tab);
+                CreateWebTabControl(tab);
                 continue;
             }
 
@@ -584,7 +584,7 @@ public partial class MainWindow
             {
                 if (!_webTabControls.TryGetValue(tab.Id, out var control))
                 {
-                    _ = InitWebTabForTileAsync(tab);
+                    CreateWebTabControl(tab);
                     continue;
                 }
 
@@ -756,31 +756,6 @@ public partial class MainWindow
         return topTileHwnd;
     }
 
-    private async Task InitWebTabForTileAsync(TabItem tab)
-    {
-        if (_webTabControls.ContainsKey(tab.Id))
-            return;
-
-        var envService = App.GetService<Services.WebViewEnvironmentService>();
-        var control = new Views.WebTabControl(tab.Id, envService);
-
-        control.TitleChanged += (_, title) => tab.Title = title;
-        control.UrlChanged += (_, url) => tab.WebUrl = url;
-        control.FaviconChanged += (_, icon) =>
-        {
-            if (icon != null)
-                tab.Icon = icon;
-        };
-
-        _webTabControls[tab.Id] = control;
-        _tabManager.RegisterWebTabControl(tab.Id, control);
-        WebTabContainer.Children.Add(control);
-
-        await control.InitializeAsync(tab.WebUrl ?? "https://www.google.com");
-
-        if (tab.TileLayout != null || _tabManager.PinnedHalf != null)
-            UpdateManagedWindowLayout(activate: false);
-    }
 
     /// <summary>
     /// ドラッグ中に SWP_ASYNCWINDOWPOS で管理ウィンドウを非同期追従させる。

@@ -71,6 +71,7 @@ internal static class NativeMethods
     public const int SW_RESTORE = 9;
     public const int SW_MAXIMIZE = 3;
     public const int SW_SHOWNOACTIVATE = 4;
+    public const int SW_SHOWMINNOACTIVE = 7;
 
     public const uint RDW_INVALIDATE = 0x0001;
     public const uint RDW_ERASE = 0x0004;
@@ -488,4 +489,66 @@ internal static class NativeMethods
         bottomInset = Math.Max(0, windowRect.Bottom - visibleRect.Bottom);
         return true;
     }
+
+    public const uint GW_OWNER = 4;
+
+    /// <summary>
+    /// 可視のオーナーウィンドウを持つか（ダイアログ・ポップアップの判定）。
+    /// 非表示のオーナー（Delphi の TApplication や WinForms の駐車ウィンドウ等）を持つだけの
+    /// メインウィンドウはダイアログ扱いしない。
+    /// </summary>
+    public static bool HasVisibleOwner(IntPtr hwnd)
+    {
+        var owner = GetWindow(hwnd, GW_OWNER);
+        return owner != IntPtr.Zero && IsWindowVisible(owner);
+    }
+
+    /// <summary>
+    /// processId のプロセスが excludedHandles 以外に可視のトップレベルウィンドウを持っているか。
+    /// シェルの explorer.exe（タスクバー）や、他のウィンドウを開いている Chrome / Excel 等は true になる。
+    /// </summary>
+    public static bool ProcessHasOtherVisibleTopLevelWindows(int processId, IReadOnlySet<IntPtr> excludedHandles)
+    {
+        if (processId == 0)
+            return false;
+
+        bool found = false;
+        EnumWindows((hWnd, _) =>
+        {
+            if (excludedHandles.Contains(hWnd) || !IsWindowVisible(hWnd))
+                return true;
+
+            GetWindowThreadProcessId(hWnd, out uint pid);
+            if ((int)pid != processId)
+                return true;
+
+            found = true;
+            return false;
+        }, IntPtr.Zero);
+
+        return found;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WINDOWPLACEMENT
+    {
+        public int length;
+        public int flags;
+        public int showCmd;
+        public POINT ptMinPosition;
+        public POINT ptMaxPosition;
+        public RECT rcNormalPosition;
+    }
+
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr hwnd);
 }

@@ -86,7 +86,17 @@ public partial class TabManager
             if (_settingsManager.IsAutoEmbedExcluded(window.ExecutablePath))
                 continue;
 
+            // 「名前を付けて保存」やメッセージボックス等、可視のオーナーを持つダイアログは
+            // アプリ本体の一部なので取り込まない（取り込むとオーナーが最小化され操作できなくなる）
+            if (NativeMethods.HasVisibleOwner(handle))
+                continue;
+
             var fullWindow = WindowInfo.WithResolvedDisplayInfo(window);
+
+            // 管理者権限のウィンドウは Windowz が非昇格だと移動できない（ピッカーでも選べない）
+            if (fullWindow.IsElevated)
+                continue;
+
             AddTab(fullWindow, activate: true);
         }
     }

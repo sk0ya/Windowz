@@ -33,6 +33,7 @@ public partial class TabManager
     public void CloseStartupTabs()
     {
         var processIdsToKill = new List<int>();
+        var closingHandles = new HashSet<IntPtr>();
 
         foreach (var tab in Tabs.ToList())
         {
@@ -41,13 +42,14 @@ public partial class TabManager
 
             if (_externallyManagedWindows.TryGetValue(tab.Id, out var managedHandle))
             {
-                if (tab.IsLaunchedAtStartup)
+                if (tab.ShouldCloseAsStartupApp)
                 {
                     var window = tab.Window;
                     if (window != null && window.Handle != IntPtr.Zero)
                     {
                         if (window.ProcessId != 0)
                             processIdsToKill.Add(window.ProcessId);
+                        closingHandles.Add(window.Handle);
                         NativeMethods.PostMessage(window.Handle, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                     }
                 }
@@ -63,7 +65,7 @@ public partial class TabManager
         Tabs.Clear();
         ActiveTab = null;
 
-        ForceKillRemainingProcesses(processIdsToKill);
+        ForceKillRemainingProcesses(processIdsToKill, closingHandles);
         _processTracker.Clear();
     }
 
@@ -76,7 +78,7 @@ public partial class TabManager
         foreach (var tab in Tabs.ToList())
         {
             if (tab.IsContentTab || tab.IsWebTab) continue;
-            if (startupOnly && !tab.IsLaunchedAtStartup) continue;
+            if (startupOnly && !tab.ShouldCloseAsStartupApp) continue;
             var window = tab.Window;
 
             if (_externallyManagedWindows.ContainsKey(tab.Id) &&
@@ -93,6 +95,7 @@ public partial class TabManager
     public void CloseAllTabs()
     {
         var processIdsToKill = new List<int>();
+        var closingHandles = new HashSet<IntPtr>();
 
         foreach (var tab in Tabs.ToList())
         {
@@ -106,6 +109,7 @@ public partial class TabManager
                 {
                     if (window.ProcessId != 0)
                         processIdsToKill.Add(window.ProcessId);
+                    closingHandles.Add(window.Handle);
                     NativeMethods.PostMessage(window.Handle, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                 }
 
@@ -116,7 +120,7 @@ public partial class TabManager
         Tabs.Clear();
         ActiveTab = null;
 
-        ForceKillRemainingProcesses(processIdsToKill);
+        ForceKillRemainingProcesses(processIdsToKill, closingHandles);
         _processTracker.Clear();
     }
 
@@ -143,22 +147,28 @@ public partial class TabManager
         _processTracker.Clear();
     }
 
+
     /// <summary>
-    /// Returns the process IDs of all currently hosted windows.
-    /// Used by the abnormal exit handler to force-kill orphaned processes.
+    /// 終了時に閉じたウィンドウのプロセスを強制終了してよいか。
+    /// プロセスが閉じたウィンドウ以外にも可視ウィンドウを持つ場合は殺さない。
+    /// フォルダーウィンドウはシェルの explorer.exe の中で動いており、Chrome / Excel 等は
+    /// 1 プロセスで複数ウィンドウを持つ。プロセスごと殺すと、タスクバーや埋め込んでいない
+    /// 別ウィンドウ（保存確認のダイアログも含む）まで巻き添えにする。
     /// </summary>
-    public List<int> GetTrackedProcessIds()
+    internal static bool CanForceKillAfterClose(int processId, IReadOnlySet<IntPtr> closingHandles)
     {
-        return Tabs
-            .Where(t => !t.IsContentTab && !t.IsWebTab)
-            .Select(t => t.Window?.ProcessId ?? 0)
-            .Where(pid => pid != 0)
-            .Distinct()
-            .ToList();
+        if (processId == 0 || processId == Environment.ProcessId)
+            return false;
+
+        return !NativeMethods.ProcessHasOtherVisibleTopLevelWindows(processId, closingHandles);
     }
 
-    private static void ForceKillRemainingProcesses(List<int> processIds)
+    private static void ForceKillRemainingProcesses(List<int> processIds, IReadOnlySet<IntPtr> closingHandles)
     {
+        processIds = processIds
+            .Distinct()
+            .Where(pid => CanForceKillAfterClose(pid, closingHandles))
+            .ToList();
         if (processIds.Count == 0) return;
 
         // Wait for processes to exit gracefully
@@ -188,6 +198,10 @@ public partial class TabManager
         {
             try
             {
+                // 待っている間に保存確認などの別ウィンドウが出ていたら殺さない
+                if (!CanForceKillAfterClose(pid, closingHandles))
+                    continue;
+
                 using var proc = Process.GetProcessById(pid);
                 if (!proc.HasExited)
                 {

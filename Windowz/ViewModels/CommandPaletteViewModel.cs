@@ -221,6 +221,32 @@ public partial class CommandPaletteViewModel : ObservableObject
             Icon = SymbolRegular.Settings24
         });
 
+        // タイル表示（タブバーで Ctrl+クリックして選んだ 2〜4 タブ）と解除
+        int multiSelectedCount = _tabManager.GetMultiSelectedTabs().Count;
+        if (multiSelectedCount is >= 2 and <= 4)
+        {
+            Items.Add(new CommandPaletteItem
+            {
+                Name = "タイル表示",
+                Category = "Action",
+                Description = $"選択中の {multiSelectedCount} タブを並べて表示",
+                Tag = "TileSelectedTabs",
+                Icon = SymbolRegular.Grid24
+            });
+        }
+
+        if (_tabManager.ActiveTab?.TileLayout != null)
+        {
+            Items.Add(new CommandPaletteItem
+            {
+                Name = "タイル解除",
+                Category = "Action",
+                Description = "現在のタイル表示を解除",
+                Tag = "ReleaseTile",
+                Icon = SymbolRegular.Dismiss24
+            });
+        }
+
         // Window management actions
         Items.Add(new CommandPaletteItem
         {

@@ -10,8 +10,9 @@ public class WindowManager
     private readonly Dictionary<IntPtr, ManagedWindowState> _managedWindowStates = new();
     // ドラッグ中の SWP_ASYNCWINDOWPOS 重複ポストを防ぐキャッシュ
     private readonly Dictionary<IntPtr, (int x, int y, int w, int h)> _lastAsyncPos = new();
-    // DWM フレームインセットキャッシュ: ウィンドウスタイルが変わらない限り不変なので1回だけ取得する
-    private readonly Dictionary<IntPtr, (int Left, int Top, int Right, int Bottom)> _frameInsetsCache = new();
+    // DWM フレームインセットキャッシュ。インセットは物理ピクセルなので、ウィンドウの DPI
+    // （別 DPI のモニターへ移ると変わる）と組で持ち、DPI が変わったら取り直す。
+    private readonly Dictionary<IntPtr, (uint Dpi, int Left, int Top, int Right, int Bottom)> _frameInsetsCache = new();
     public string? LastEmbedFailureMessage { get; private set; }
 
     public ObservableCollection<WindowInfo> AvailableWindows { get; } = new();
@@ -139,18 +140,27 @@ public class WindowManager
 
         NativeMethods.GetWindowRect(handle, out var rect);
 
+        // 最小化・最大化中の GetWindowRect は (-32000,-32000) や最大化サイズを返すため、
+        // 解放時の復元には「元に戻したときの位置」を持つ WINDOWPLACEMENT を使う。
+        var placement = new NativeMethods.WINDOWPLACEMENT
+        {
+            length = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>()
+        };
+        bool hasPlacement = NativeMethods.GetWindowPlacement(handle, ref placement);
+
         _managedWindowStates[handle] = new ManagedWindowState
         {
             OriginalRect = rect,
+            OriginalPlacement = hasPlacement ? placement : null,
             WasVisible = NativeMethods.IsWindowVisible(handle),
             WasMinimized = NativeMethods.IsIconic(handle),
             WasMaximized = NativeMethods.IsZoomed(handle),
             OriginalExStyle = NativeMethods.GetWindowLong(handle, NativeMethods.GWL_EXSTYLE)
         };
 
-        // ドラッグ中の DWM クエリを避けるため、フレームインセットを先行キャッシュする
-        NativeMethods.TryGetWindowFrameInsets(handle, out int iL, out int iT, out int iR, out int iB);
-        _frameInsetsCache[handle] = (iL, iT, iR, iB);
+        // ドラッグ中の DWM クエリを避けるため、フレームインセットを先行キャッシュする。
+        // 最小化・最大化中のインセットは通常表示と違うので、その場合は表示時に取る。
+        TryCacheFrameInsets(handle);
 
         return true;
     }
@@ -173,7 +183,7 @@ public class WindowManager
         if (!_managedWindowStates.ContainsKey(handle)) return;
         if (!NativeMethods.IsWindow(handle))
         {
-            _managedWindowStates.Remove(handle);
+            ForgetManagedWindow(handle);
             return;
         }
 
@@ -197,6 +207,9 @@ public class WindowManager
             // SW_SHOWNOACTIVATE: 最小化ウィンドウも復元するが、フォーカスは奪わない。
             // bringToFront=true の場合は後続の ForceForegroundWindow で明示的にフォーカスを渡す。
             ShowWindowNoAnimation(handle, NativeMethods.SW_SHOWNOACTIVATE);
+
+            // 最小化中に取ったインセットは使えないので、表示した状態で取り直す
+            _frameInsetsCache.Remove(handle);
         }
 
         ConvertVisibleBoundsToWindowBounds(
@@ -448,7 +461,7 @@ public class WindowManager
         if (!_managedWindowStates.ContainsKey(handle)) return;
         if (!NativeMethods.IsWindow(handle))
         {
-            _managedWindowStates.Remove(handle);
+            ForgetManagedWindow(handle);
             return;
         }
 
@@ -524,26 +537,43 @@ public class WindowManager
         windowWidth = boundedWidth;
         windowHeight = boundedHeight;
 
-        if (!_frameInsetsCache.TryGetValue(handle, out var insets))
+        uint dpi = NativeMethods.GetDpiForWindow(handle);
+        if (!_frameInsetsCache.TryGetValue(handle, out var insets) || insets.Dpi != dpi)
         {
-            if (!NativeMethods.TryGetWindowFrameInsets(
-                    handle,
-                    out int leftInset,
-                    out int topInset,
-                    out int rightInset,
-                    out int bottomInset))
-            {
+            if (!TryCacheFrameInsets(handle, out insets))
                 return;
-            }
-
-            insets = (leftInset, topInset, rightInset, bottomInset);
-            _frameInsetsCache[handle] = insets;
         }
 
         windowX -= insets.Left;
         windowY -= insets.Top;
         windowWidth += insets.Left + insets.Right;
         windowHeight += insets.Top + insets.Bottom;
+    }
+
+    private bool TryCacheFrameInsets(IntPtr handle) => TryCacheFrameInsets(handle, out _);
+
+    private bool TryCacheFrameInsets(
+        IntPtr handle,
+        out (uint Dpi, int Left, int Top, int Right, int Bottom) insets)
+    {
+        insets = default;
+        if (!NativeMethods.TryGetWindowFrameInsets(
+                handle,
+                out int leftInset,
+                out int topInset,
+                out int rightInset,
+                out int bottomInset))
+        {
+            return false;
+        }
+
+        insets = (NativeMethods.GetDpiForWindow(handle), leftInset, topInset, rightInset, bottomInset);
+
+        // 最小化・最大化中の値は通常表示のインセットと異なるため、使うが保存しない
+        if (!NativeMethods.IsIconic(handle) && !NativeMethods.IsZoomed(handle))
+            _frameInsetsCache[handle] = insets;
+
+        return true;
     }
 
     public void ReleaseManagedWindow(IntPtr handle)
@@ -558,9 +588,8 @@ public class WindowManager
         if (!NativeMethods.IsWindow(handle))
             return;
 
-        // Managed tabs are pushed to HWND_BOTTOM while inactive (not minimized).
-        // Still restore iconic/maximized state if it somehow occurred, so position
-        // restoration works reliably for shell windows (e.g. Explorer).
+        // 非アクティブなタブのウィンドウは最小化（タスクバー非表示なら SW_HIDE）されている。
+        // 位置の復元が Explorer 等でも確実に効くよう、いったん通常状態に戻してから復元する。
         if (NativeMethods.IsIconic(handle) || NativeMethods.IsZoomed(handle))
         {
             NativeMethods.ShowWindow(handle, NativeMethods.SW_RESTORE);
@@ -570,6 +599,28 @@ public class WindowManager
         int currentExStyle = NativeMethods.GetWindowLong(handle, NativeMethods.GWL_EXSTYLE);
         if (currentExStyle != state.OriginalExStyle)
             NativeMethods.SetWindowLong(handle, NativeMethods.GWL_EXSTYLE, state.OriginalExStyle);
+
+        if (state.OriginalPlacement is { } originalPlacement)
+        {
+            NativeMethods.SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER |
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+
+            // 通常位置（rcNormalPosition）と元の表示状態をまとめて戻す。
+            // 最小化・最大化していたウィンドウも、ユーザーが元に戻したとき取り込み前の位置に出る。
+            var placement = originalPlacement;
+            placement.length = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>();
+            placement.showCmd = state.WasMinimized ? NativeMethods.SW_SHOWMINNOACTIVE
+                : state.WasMaximized ? NativeMethods.SW_MAXIMIZE
+                : state.WasVisible ? NativeMethods.SW_RESTORE
+                : NativeMethods.SW_HIDE;
+
+            if (NativeMethods.SetWindowPlacement(handle, ref placement))
+            {
+                RedrawReleasedWindow(handle, state);
+                return;
+            }
+        }
 
         if (state.OriginalRect.Width > 0 && state.OriginalRect.Height > 0)
         {
@@ -603,6 +654,11 @@ public class WindowManager
         else
             NativeMethods.ShowWindow(handle, NativeMethods.SW_HIDE);
 
+        RedrawReleasedWindow(handle, state);
+    }
+
+    private static void RedrawReleasedWindow(IntPtr handle, ManagedWindowState state)
+    {
         if (state.WasVisible)
         {
             NativeMethods.RedrawWindow(
@@ -658,6 +714,7 @@ public class WindowManager
     {
         _managedWindowStates.Remove(handle);
         _frameInsetsCache.Remove(handle);
+        _lastAsyncPos.Remove(handle);
     }
 
     public bool IsWindowValid(IntPtr handle)
@@ -766,6 +823,7 @@ public class WindowManager
     private sealed class ManagedWindowState
     {
         public NativeMethods.RECT OriginalRect { get; init; }
+        public NativeMethods.WINDOWPLACEMENT? OriginalPlacement { get; init; }
         public bool WasVisible { get; init; }
         public bool WasMinimized { get; init; }
         public bool WasMaximized { get; init; }

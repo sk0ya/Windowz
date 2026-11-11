@@ -60,9 +60,26 @@ public sealed class SettingsManager
             string json = File.ReadAllText(_settingsFilePath);
             return JsonSerializer.Deserialize<AppSettings>(json, _jsonOptions) ?? new AppSettings();
         }
-        catch
+        catch (Exception ex)
         {
+            // 読めない設定ファイルを既定値で上書きすると、ユーザーの設定が跡形もなく消える。
+            // 次の保存で上書きされる前に、壊れたファイルを退避しておく。
+            Debug.WriteLine($"Failed to load settings: {ex.Message}");
+            BackupUnreadableSettingsFile();
             return new AppSettings();
+        }
+    }
+
+    private void BackupUnreadableSettingsFile()
+    {
+        try
+        {
+            string backupPath = $"{_settingsFilePath}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}";
+            File.Copy(_settingsFilePath, backupPath, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Failed to back up settings: {ex.Message}");
         }
     }
 
@@ -71,7 +88,11 @@ public sealed class SettingsManager
         try
         {
             string json = JsonSerializer.Serialize(_settings, _jsonOptions);
-            File.WriteAllText(_settingsFilePath, json);
+
+            // 一時ファイルに書いてから置き換える。書き込み途中で落ちても元のファイルは壊れない。
+            string tempPath = _settingsFilePath + ".tmp";
+            File.WriteAllText(tempPath, json);
+            File.Move(tempPath, _settingsFilePath, overwrite: true);
         }
         catch (Exception ex)
         {

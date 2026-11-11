@@ -13,7 +13,7 @@ namespace WindowzTabManager.Tests;
 ///   - TabManager への実 HWND 登録・解放のライフサイクル
 ///   - WinEventHook によるフォアグラウンド通知の到着確認
 /// </summary>
-internal static class WindowManagerIntegrationTests
+internal static partial class WindowManagerIntegrationTests
 {
     // ═══════════════════════════════════════════
     // P/Invoke (テスト専用)

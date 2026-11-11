@@ -10,6 +10,9 @@ public partial class HotkeySettingsPage : UserControl
     {
         InitializeComponent();
         DataContext = viewModel;
+
+        // 記録中のまま別の画面へ移るとホットキーが止まったままになるので、離れたら取り消す
+        Unloaded += (_, _) => viewModel.CancelRecordingCommand.Execute(null);
     }
 
     private void HotkeyButton_PreviewKeyDown(object sender, KeyEventArgs e)

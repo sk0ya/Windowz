@@ -134,6 +134,18 @@ internal static class Program
         Run("ForegroundHook_AfterSetForeground_CallbackReceivesCorrectHandle", WindowManagerIntegrationTests.ForegroundHook_AfterSetForeground_CallbackReceivesCorrectHandle);
         Run("ForegroundHook_SwitchBetweenTwoWindows_BothHandlesReceived", WindowManagerIntegrationTests.ForegroundHook_SwitchBetweenTwoWindows_BothHandlesReceived);
 
+        // ── 2026-11 不具合一斉修正の回帰テスト ──
+        Run("WebAddress_HostStartingWithHttp_IsTreatedAsSite", WindowManagerIntegrationTests.WebAddress_HostStartingWithHttp_IsTreatedAsSite);
+        Run("WebAddress_LocalhostWithPort_UsesHttp", WindowManagerIntegrationTests.WebAddress_LocalhostWithPort_UsesHttp);
+        Run("WebAddress_AbsoluteAndSearch_AreHandled", WindowManagerIntegrationTests.WebAddress_AbsoluteAndSearch_AreHandled);
+        Run("ProcessWindows_OtherVisibleWindow_IsDetected", WindowManagerIntegrationTests.ProcessWindows_OtherVisibleWindow_IsDetected);
+        Run("ForceKill_OwnProcessOrZero_IsNeverAllowed", WindowManagerIntegrationTests.ForceKill_OwnProcessOrZero_IsNeverAllowed);
+        Run("StartupTab_AdoptedExistingWindow_IsNotClosedAsStartupApp", WindowManagerIntegrationTests.StartupTab_AdoptedExistingWindow_IsNotClosedAsStartupApp);
+        Run("HasVisibleOwner_DistinguishesDialogs", WindowManagerIntegrationTests.HasVisibleOwner_DistinguishesDialogs);
+        Run("ReleaseManagedWindow_MinimizedAtEmbed_KeepsNormalPosition", WindowManagerIntegrationTests.ReleaseManagedWindow_MinimizedAtEmbed_KeepsNormalPosition);
+        Run("Settings_UnreadableFile_IsBackedUpBeforeOverwrite", WindowManagerIntegrationTests.Settings_UnreadableFile_IsBackedUpBeforeOverwrite);
+        Run("TileSpecificTabs_TwoContentTabs_IsRejected", TileConstraintTests.TileSpecificTabs_TwoContentTabs_IsRejected);
+
         Console.WriteLine(_failed == 0
             ? "All tests passed."
             : $"{_failed} test(s) failed.");
@@ -246,9 +258,9 @@ internal static class Program
         var manager = CreateTabManager(scope.Manager);
         try
         {
-            var a = ContentTab("A");
-            var b = ContentTab("B");
-            var c = ContentTab("C");
+            var a = TileTab("A");
+            var b = TileTab("B");
+            var c = TileTab("C");
             manager.Tabs.Add(a);
             manager.Tabs.Add(b);
             manager.Tabs.Add(c);
@@ -256,7 +268,7 @@ internal static class Program
             var tile = manager.TileSpecificTabs(new[] { a, b, c });
 
             var createdTile = tile
-                ?? throw new InvalidOperationException("Tile group should be created for three content tabs.");
+                ?? throw new InvalidOperationException("Tile group should be created for three tabs.");
             Assert(manager.DetachTabFromTile(b), "Detach should return true for a tiled tab.");
             Assert(b.TileLayout == null, "Detached tab should no longer belong to a tile group.");
             Assert(a.TileLayout == createdTile && c.TileLayout == createdTile,
@@ -280,15 +292,15 @@ internal static class Program
         var manager = CreateTabManager(scope.Manager);
         try
         {
-            var a = ContentTab("A");
-            var b = ContentTab("B");
+            var a = TileTab("A");
+            var b = TileTab("B");
             manager.Tabs.Add(a);
             manager.Tabs.Add(b);
 
             var tile = manager.TileSpecificTabs(new[] { a, b });
 
             var createdTile = tile
-                ?? throw new InvalidOperationException("Tile group should be created for two content tabs.");
+                ?? throw new InvalidOperationException("Tile group should be created for two tabs.");
             Assert(manager.DetachTabFromTile(b), "Detach should return true for a tiled tab.");
             Assert(a.TileLayout == null && b.TileLayout == null,
                 "Two-tab tile group should dissolve when one tab is detached.");
@@ -685,14 +697,10 @@ internal static class Program
             null!);
     }
 
-    private static TabItem ContentTab(string title)
-    {
-        return new TabItem
-        {
-            Title = title,
-            ContentKey = title
-        };
-    }
+    // タイルの仕組みを試すための代用タブ。コンテンツタブ（設定など）は表示領域が 1 つしかなく
+    // タイルに 1 つまでしか入れられないため、数に制約の無い Web タブを使う。
+    private static TabItem TileTab(string title) =>
+        new() { Title = title, WebUrl = "https://example.com/" + title };
 
     private static string GetLaunchItemKey(object item)
     {

@@ -72,6 +72,10 @@ public partial class HotkeySettingsViewModel : ObservableObject
 
         item.IsRecording = true;
         RecordingHotkey = item;
+
+        // 登録中のホットキー（Ctrl+Tab 等）は WM_HOTKEY に化けてキー入力として届かないため、
+        // 記録している間は外す
+        _hotkeyManager.SetSuspendedForRecording(true);
     }
 
     [RelayCommand]
@@ -82,6 +86,8 @@ public partial class HotkeySettingsViewModel : ObservableObject
             RecordingHotkey.IsRecording = false;
             RecordingHotkey = null;
         }
+
+        _hotkeyManager.SetSuspendedForRecording(false);
     }
 
     public bool ApplyRecordedKey(ModifierKeys modifiers, Key key)
@@ -109,6 +115,8 @@ public partial class HotkeySettingsViewModel : ObservableObject
         }
 
         var item = RecordingHotkey;
+        // 再登録の前に記録用の一時停止を解く（停止中の登録は確認後すぐ外されるため）
+        _hotkeyManager.SetSuspendedForRecording(false);
         var success = _hotkeyManager.UpdateHotkey(item.Action, modifiers, key);
 
         if (success)

@@ -58,6 +58,8 @@ public partial class MainWindow
     // タイル表示中: 非プライマリウィンドウのプロセスごとに追加したフックの一覧
     private readonly List<IntPtr> _tileExtraHooks = new();
     private readonly Dictionary<IntPtr, int> _tileWindowFractionIndex = new();
+    // _tileExtraHooks を張ったときのプライマリウィンドウ（構成が変わったかの判定用）
+    private IntPtr _tileExtraHooksPrimary;
 
     private void SetupForegroundActivationHook()
     {
@@ -97,6 +99,8 @@ public partial class MainWindow
         if (hwnd == IntPtr.Zero)
             return;
 
+        UpdateHotkeyForegroundState(hwnd);
+
         if (hwnd != _mainWindowHandle &&
             !IsTaskbarClassName(NativeMethods.GetWindowClassName(hwnd)))
         {
@@ -108,6 +112,27 @@ public partial class MainWindow
 
         long eventTick = Environment.TickCount64;
         Dispatcher.BeginInvoke(DispatcherPriority.Normal, () => OnForegroundWindowChanged(hwnd, eventTick));
+    }
+
+    /// <summary>
+    /// ホットキーは Windowz 自身か管理中のアプリ（そのダイアログを含む）が前面の間だけ有効にする。
+    /// それ以外のアプリが前面のときに Ctrl+Tab 等を奪わないため。
+    /// </summary>
+    private void UpdateHotkeyForegroundState(IntPtr foreground)
+    {
+        if (foreground == IntPtr.Zero)
+            return;
+
+        // タスクバーのクリックで一瞬だけ前面になる分は無視する（直後に本来の前面が来る）
+        if (IsTaskbarClassName(NativeMethods.GetWindowClassName(foreground)))
+            return;
+
+        NativeMethods.GetWindowThreadProcessId(foreground, out uint pid);
+        bool active =
+            pid == (uint)Environment.ProcessId ||
+            FindExternallyManagedTabForForegroundWindow(foreground) != null;
+
+        _hotkeyManager.SetForegroundActive(active);
     }
 
     private void OnForegroundWindowChanged(IntPtr hwnd)
@@ -377,7 +402,18 @@ public partial class MainWindow
 
     private void SetupTileExtraHooks(IReadOnlyList<(IntPtr Handle, int FractionIndex)> tileWindows)
     {
+        // レイアウト更新（ウィンドウの移動・リサイズ中は連続で来る）のたびにフックを
+        // 外して付け直すと、その隙間のイベントを取りこぼすうえ無駄に重い。構成が同じなら何もしない。
+        if (_tileExtraHooksPrimary == _managedSyncWindowHandle &&
+            _tileWindowFractionIndex.Count == tileWindows.Count &&
+            tileWindows.All(w =>
+                _tileWindowFractionIndex.TryGetValue(w.Handle, out int index) && index == w.FractionIndex))
+        {
+            return;
+        }
+
         RemoveTileExtraHooks();
+        _tileExtraHooksPrimary = _managedSyncWindowHandle;
         foreach (var (h, idx) in tileWindows)
             _tileWindowFractionIndex[h] = idx;
 
@@ -414,6 +450,7 @@ public partial class MainWindow
             if (h != IntPtr.Zero) UnhookWinEvent(h);
         _tileExtraHooks.Clear();
         _tileWindowFractionIndex.Clear();
+        _tileExtraHooksPrimary = IntPtr.Zero;
     }
 
     private void ManagedWindowWinEventCallback(

@@ -15,6 +15,15 @@ public class HotkeyManager : IDisposable
     private bool _disposed;
     private SettingsManager? _settingsManager;
 
+    // RegisterHotKey は OS 全体のキーを奪う。Windowz と無関係なアプリ（ブラウザの Ctrl+Tab 等）の
+    // キーまで効かなくならないよう、Windowz か管理中のアプリが前面にある間だけ OS に登録する。
+    // 設定画面でキーを記録している間も、記録したいキー自体が奪われないよう登録を外す。
+    private bool _isForegroundActive = true;
+    private bool _isSuspendedForRecording;
+    private bool _isNativelyRegistered = true;
+
+    private bool ShouldBeNativelyRegistered => _isForegroundActive && !_isSuspendedForRecording;
+
     public ObservableCollection<HotkeyBinding> Hotkeys { get; } = new();
 
     public event EventHandler<HotkeyBinding>? HotkeyPressed;
@@ -38,6 +47,9 @@ public class HotkeyManager : IDisposable
         {
             RegisterDefaultHotkeys();
         }
+
+        // Initialize より前に前面の状態が伝えられていた場合に合わせる
+        ApplyNativeRegistrationState();
     }
 
     public static List<(string Name, System.Windows.Input.ModifierKeys Modifiers, Key Key, HotkeyAction Action)> GetDefaultBindings()
@@ -116,8 +128,67 @@ public class HotkeyManager : IDisposable
         {
             SaveCurrentBindings();
         }
+        else if (existing is not null)
+        {
+            // 新しいキーが他のアプリに使われていて登録できなかった。元のキーを戻さないと
+            // この操作のホットキーが（画面の表示とは裏腹に）消えてしまう。
+            RegisterHotkey(existing.Name, existing.Modifiers, existing.Key, existing.Action, existing.Parameter);
+        }
 
         return result;
+    }
+
+    /// <summary>
+    /// 前面のウィンドウが Windowz または管理中のアプリかどうかを伝える。
+    /// false の間はホットキーを OS から外し、他のアプリのキー操作を奪わない。
+    /// </summary>
+    public void SetForegroundActive(bool active)
+    {
+        if (_isForegroundActive == active)
+            return;
+
+        _isForegroundActive = active;
+        ApplyNativeRegistrationState();
+    }
+
+    /// <summary>設定画面でキーを記録している間はホットキーを OS から外す。</summary>
+    public void SetSuspendedForRecording(bool suspended)
+    {
+        if (_isSuspendedForRecording == suspended)
+            return;
+
+        _isSuspendedForRecording = suspended;
+        ApplyNativeRegistrationState();
+    }
+
+    private void ApplyNativeRegistrationState()
+    {
+        if (_windowHandle == IntPtr.Zero)
+            return;
+
+        bool shouldRegister = ShouldBeNativelyRegistered;
+        if (shouldRegister == _isNativelyRegistered)
+            return;
+
+        foreach (var binding in _registeredHotkeys.Values)
+        {
+            if (shouldRegister)
+            {
+                // 外している間に別のアプリが同じキーを取った場合は登録できないが、
+                // 次に前面へ戻ったとき再び試みる。
+                NativeMethods.RegisterHotKey(
+                    _windowHandle,
+                    binding.Id,
+                    ConvertModifiers(binding.Modifiers),
+                    (uint)KeyInterop.VirtualKeyFromKey(binding.Key));
+            }
+            else
+            {
+                NativeMethods.UnregisterHotKey(_windowHandle, binding.Id);
+            }
+        }
+
+        _isNativelyRegistered = shouldRegister;
     }
 
     public void ResetToDefaults()
@@ -162,8 +233,12 @@ public class HotkeyManager : IDisposable
         uint vk = (uint)KeyInterop.VirtualKeyFromKey(key);
         uint mods = ConvertModifiers(modifiers);
 
+        // 登録できるか（他のアプリが使っていないか）は外している間も実際に登録して確かめる
         if (NativeMethods.RegisterHotKey(_windowHandle, binding.Id, mods, vk))
         {
+            if (!_isNativelyRegistered)
+                NativeMethods.UnregisterHotKey(_windowHandle, binding.Id);
+
             _registeredHotkeys[binding.Id] = binding;
             Hotkeys.Add(binding);
             return true;
@@ -221,8 +296,10 @@ public class HotkeyManager : IDisposable
         if (_disposed) return;
 
         UnregisterAllHotkeys();
+        // この HwndSource はメインウィンドウ自身のもの。ここで Dispose するとウィンドウが
+        // 閉じる処理の途中で破棄されるため、フックを外すだけにする。
         _hwndSource?.RemoveHook(WndProc);
-        _hwndSource?.Dispose();
+        _hwndSource = null;
 
         _disposed = true;
         GC.SuppressFinalize(this);
