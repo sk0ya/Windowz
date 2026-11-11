@@ -15,6 +15,7 @@ public partial class MainWindow
         const int WM_NCHITTEST = 0x0084;
         const int WM_NCPAINT   = 0x0085;
         const int WM_GETMINMAXINFO = 0x0024;
+        const int WM_WINDOWPOSCHANGING = 0x0046;
         const int WM_DISPLAYCHANGE = 0x007E;
         const int WM_SETTINGCHANGE = 0x001A;
         const int WM_DPICHANGED = 0x02E0;
@@ -81,7 +82,63 @@ public partial class MainWindow
             handled = true;
         }
 
+        if (msg == WM_WINDOWPOSCHANGING)
+            ClampMaximizedWindowPosToWorkArea(hwnd, lParam);
+
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 最大化中のウィンドウ位置が決まる直前に、移動先モニターの作業領域（タスクバーを除いた領域）へ合わせる。
+    /// <para>
+    /// WM_GETMINMAXINFO だけでは足りない。あれは最大化を始めた時点のモニターで計算され、
+    /// しかも Windows は ptMaxSize をプライマリモニター基準として解釈し直す
+    /// （別モニターへの最大化・解像度や DPI の違うモニター・リモート接続では、
+    /// モニター全体の大きさに置き換えられてタスクバーの下まで広がる）。
+    /// 最大化状態での位置変更はすべてここを通るので、ここで作業領域に揃える。
+    /// </para>
+    /// </summary>
+    private static void ClampMaximizedWindowPosToWorkArea(IntPtr hwnd, IntPtr lParam)
+    {
+        if (!NativeMethods.IsZoomed(hwnd) || NativeMethods.IsIconic(hwnd))
+            return;
+
+        var pos = Marshal.PtrToStructure<WINDOWPOS>(lParam);
+        bool noMove = (pos.flags & NativeMethods.SWP_NOMOVE) != 0;
+        bool noSize = (pos.flags & NativeMethods.SWP_NOSIZE) != 0;
+        if (noMove && noSize)
+            return;
+
+        // 移動先の矩形（指定されていない成分は現在の値）がどのモニターにあるかで判定する
+        if (!NativeMethods.GetWindowRect(hwnd, out var current))
+            return;
+
+        var proposed = new RECT
+        {
+            Left = noMove ? current.Left : pos.x,
+            Top = noMove ? current.Top : pos.y,
+        };
+        proposed.Right = proposed.Left + (noSize ? current.Width : pos.cx);
+        proposed.Bottom = proposed.Top + (noSize ? current.Height : pos.cy);
+
+        var monitor = MonitorFromRect(ref proposed, MONITOR_DEFAULTTONEAREST);
+        if (monitor == IntPtr.Zero)
+            return;
+
+        var monitorInfo = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfo(monitor, ref monitorInfo))
+            return;
+
+        var work = monitorInfo.rcWork;
+        if (work.Right <= work.Left || work.Bottom <= work.Top)
+            return;
+
+        pos.x = work.Left;
+        pos.y = work.Top;
+        pos.cx = work.Right - work.Left;
+        pos.cy = work.Bottom - work.Top;
+        pos.flags &= ~(NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE);
+        Marshal.StructureToPtr(pos, lParam, false);
     }
 
     private static IntPtr NormalizeRootWindowHandle(IntPtr hwnd)
@@ -320,6 +377,21 @@ public partial class MainWindow
 
     [DllImport("user32.dll")]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromRect(ref RECT lprc, int dwFlags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINDOWPOS
+    {
+        public IntPtr hwnd;
+        public IntPtr hwndInsertAfter;
+        public int x;
+        public int y;
+        public int cx;
+        public int cy;
+        public uint flags;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
