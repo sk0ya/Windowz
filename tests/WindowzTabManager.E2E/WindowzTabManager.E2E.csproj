@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    実プロセスの Windowz を隔離インスタンスとして起動し、別プロセスのテスト用アプリを埋め込んで
+    前面化・タスクバー操作相当・ダイアログ・ハングのシナリオを検査する E2E テスト。
+    デスクトップ上で実際にウィンドウを動かし、マウスをクリックする。
+      dotnet run -c Release (project tests/WindowzTabManager.E2E) [シナリオ名の一部] [繰り返し回数]
+  -->
+  <PropertyGroup>
+    <!-- WinExe: テストアプリ起動のたびにコンソールウィンドウが開いて前景を奪わないように。
+         ハーネスの出力はファイル等へリダイレクトして読む。 -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>

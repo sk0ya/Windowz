@@ -57,22 +57,7 @@ internal static class Program
         Run("PinnedHalf_RightSide_FractionsAreCorrect", ActivationTests.PinnedHalf_RightSide_FractionsAreCorrect);
 
         // ── タスクバー操作・フォアグラウンド昇格の判定ロジック ──
-        Run("ForegroundEvent_ManagedTabStolenBackByActiveManagedWindow_IsProcessed", ForegroundActivationPolicyTests.ForegroundEvent_ManagedTabStolenBackByActiveManagedWindow_IsProcessed);
-        Run("ForegroundEvent_ManagedTabStolenBackByWindowz_IsProcessed", ForegroundActivationPolicyTests.ForegroundEvent_ManagedTabStolenBackByWindowz_IsProcessed);
-        Run("ForegroundEvent_UnrelatedAppTookForeground_IsSkipped", ForegroundActivationPolicyTests.ForegroundEvent_UnrelatedAppTookForeground_IsSkipped);
-        Run("ForegroundEvent_NonManagedStaleEvent_IsSkipped", ForegroundActivationPolicyTests.ForegroundEvent_NonManagedStaleEvent_IsSkipped);
-        Run("ForegroundEvent_ForegroundMatchesEvent_IsAlwaysProcessed", ForegroundActivationPolicyTests.ForegroundEvent_ForegroundMatchesEvent_IsAlwaysProcessed);
-        Run("ForegroundEvent_OldManagedEvent_IsNotRevived", ForegroundActivationPolicyTests.ForegroundEvent_OldManagedEvent_IsNotRevived);
-        Run("ForegroundEvent_ManagedEventAtReviveBoundary_IsProcessed", ForegroundActivationPolicyTests.ForegroundEvent_ManagedEventAtReviveBoundary_IsProcessed);
-        Run("ForegroundEvent_WindowzAfterTaskbarClick_IsProcessedWhenForegroundAlreadyMoved", ForegroundActivationPolicyTests.ForegroundEvent_WindowzAfterTaskbarClick_IsProcessedWhenForegroundAlreadyMoved);
-        Run("ForegroundEvent_NonWindowzAfterTaskbarClick_IsSkipped", ForegroundActivationPolicyTests.ForegroundEvent_NonWindowzAfterTaskbarClick_IsSkipped);
-        Run("ForegroundEvent_WindowzAfterTaskbarClickButUnrelatedAppIsForeground_IsSkipped", ForegroundActivationPolicyTests.ForegroundEvent_WindowzAfterTaskbarClickButUnrelatedAppIsForeground_IsSkipped);
-        Run("ForegroundEvent_WindowzWithoutRecentTaskbarClick_IsSkipped", ForegroundActivationPolicyTests.ForegroundEvent_WindowzWithoutRecentTaskbarClick_IsSkipped);
         Run("TaskbarCorrelation_BoundariesAndInvalidOrder_AreHandled", ForegroundActivationPolicyTests.TaskbarCorrelation_BoundariesAndInvalidOrder_AreHandled);
-        Run("ForegroundEvent_StaleWindowzAfterTaskbarClick_IsNotRevived", ForegroundActivationPolicyTests.ForegroundEvent_StaleWindowzAfterTaskbarClick_IsNotRevived);
-        Run("ForegroundEvent_WindowzAfterTaskbarClickAtReviveBoundary_IsProcessed", ForegroundActivationPolicyTests.ForegroundEvent_WindowzAfterTaskbarClickAtReviveBoundary_IsProcessed);
-        Run("ForegroundEvent_WindowzAfterTaskbarClick_ToleratesLongerDelayThanManaged", ForegroundActivationPolicyTests.ForegroundEvent_WindowzAfterTaskbarClick_ToleratesLongerDelayThanManaged);
-        Run("ForegroundEvent_MatchingEvent_IsNotAffectedByReviveWindow", ForegroundActivationPolicyTests.ForegroundEvent_MatchingEvent_IsNotAffectedByReviveWindow);
 
         // ── タスクバー再クリックによる最小化 ──
         Run("TaskbarMinimize_ReclickOnVisibleManagedApp_Minimizes", ForegroundActivationPolicyTests.TaskbarMinimize_ReclickOnVisibleManagedApp_Minimizes);
@@ -86,15 +71,9 @@ internal static class Program
         Run("TaskbarMinimize_NoManagedWindow_IsNotMinimized", ForegroundActivationPolicyTests.TaskbarMinimize_NoManagedWindow_IsNotMinimized);
         Run("TaskbarMinimize_Suppressed_IsNotMinimized", ForegroundActivationPolicyTests.TaskbarMinimize_Suppressed_IsNotMinimized);
         Run("TaskbarMinimize_SkipReasonPriority_IsStable", ForegroundActivationPolicyTests.TaskbarMinimize_SkipReasonPriority_IsStable);
-        Run("Promotion_OtherManagedWindowInForeground_IsAborted", ForegroundActivationPolicyTests.Promotion_OtherManagedWindowInForeground_IsAborted);
-        Run("Promotion_TargetInForeground_IsNotAborted", ForegroundActivationPolicyTests.Promotion_TargetInForeground_IsNotAborted);
-        Run("Promotion_WindowzInForeground_IsNotAborted", ForegroundActivationPolicyTests.Promotion_WindowzInForeground_IsNotAborted);
-        Run("Promotion_UnrelatedAppInForeground_IsNotAborted", ForegroundActivationPolicyTests.Promotion_UnrelatedAppInForeground_IsNotAborted);
-        Run("Promotion_TargetGroupWindowWins_OverOtherManagedFlag", ForegroundActivationPolicyTests.Promotion_TargetGroupWindowWins_OverOtherManagedFlag);
         Run("RestoreGrace_MultipleActivatedWithinGrace_AllSuppressed", ForegroundActivationPolicyTests.RestoreGrace_MultipleActivatedWithinGrace_AllSuppressed);
         Run("RestoreGrace_AfterGraceElapsed_ReclickIsAllowed", ForegroundActivationPolicyTests.RestoreGrace_AfterGraceElapsed_ReclickIsAllowed);
         Run("RestoreGrace_NeverRestored_IsNotSuppressed", ForegroundActivationPolicyTests.RestoreGrace_NeverRestored_IsNotSuppressed);
-        Run("Scenario_TaskbarClickOnHiddenManagedApp_SwitchesTab", ForegroundActivationPolicyTests.Scenario_TaskbarClickOnHiddenManagedApp_SwitchesTab);
         Run("Scenario_AltTabWhileCursorRestsOnTaskbar_DoesNotMinimize", ForegroundActivationPolicyTests.Scenario_AltTabWhileCursorRestsOnTaskbar_DoesNotMinimize);
         Run("Scenario_TaskbarClickOnNonManagedApp_DoesNotMinimizeWindowz", ForegroundActivationPolicyTests.Scenario_TaskbarClickOnNonManagedApp_DoesNotMinimizeWindowz);
         Run("Scenario_TaskbarReclickOnActiveManagedApp_MinimizesWindowz", ForegroundActivationPolicyTests.Scenario_TaskbarReclickOnActiveManagedApp_MinimizesWindowz);

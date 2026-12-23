@@ -22,9 +22,7 @@ public class ProcessTracker
 
     public ProcessTracker()
     {
-        var appDataPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Wind");
+        var appDataPath = AppPaths.LegacyDataDirectory;
         Directory.CreateDirectory(appDataPath);
         _filePath = Path.Combine(appDataPath, "tracked_processes.json");
 

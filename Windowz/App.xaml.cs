@@ -83,7 +83,7 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        var instanceMutex = new Mutex(true, "WindowzTabManager_SingleInstance", out bool createdNew);
+        var instanceMutex = new Mutex(true, AppPaths.InstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
             instanceMutex.Dispose();
@@ -227,10 +227,7 @@ public partial class App : Application
     {
         try
         {
-            string dir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WindowzTabManager",
-                "logs");
+            string dir = AppPaths.LogDirectory;
             System.IO.Directory.CreateDirectory(dir);
             System.IO.File.AppendAllText(
                 System.IO.Path.Combine(dir, "error.log"),

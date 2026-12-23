@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using WindowzTabManager.Models;
 
 namespace WindowzTabManager;
@@ -161,17 +162,16 @@ public partial class MainWindow
             activate &&
             TryGetManagedWindowSwitchSource(targetHandle, out previousHandle);
 
-        if (deferPreviousWindowMinimize)
-        {
-            MinimizeManagedWindowsExcept(new HashSet<IntPtr> { targetHandle, previousHandle });
-        }
-        else
-        {
-            MinimizeManagedWindowsExcept(targetHandle);
-        }
+        // 他のタブのウィンドウは、表示中のウィンドウへ前景を渡した「後」で最小化する
+        // (前景のまま最小化すると、Windows が無関係なウィンドウを前景にするか、
+        // 見えないウィンドウが前景に残る)。前のタブのウィンドウは新しいウィンドウの表示を待つ。
+        var keepUntilShown = deferPreviousWindowMinimize
+            ? new HashSet<IntPtr> { targetHandle, previousHandle }
+            : new HashSet<IntPtr> { targetHandle };
 
         if (targetHandle == IntPtr.Zero)
         {
+            MinimizeManagedWindowsExcept(IntPtr.Zero);
             RemoveManagedWindowSyncHooks();
             _activeManagedWindowHandle = IntPtr.Zero;
             return;
@@ -179,21 +179,29 @@ public partial class MainWindow
 
         EnsureManagedWindowSyncHooks(targetHandle);
 
-        bool bringToFront = activate || targetHandle != _activeManagedWindowHandle;
+        // 前景を取るのは、明示的なアクティブ化 (タブ選択・Windowz のクリック) のときか、
+        // 論理ウィンドウ (Windowz か managed ウィンドウ) がすでに前景にあるときだけ。
+        // 以前は「前回のハンドルと違えば前面化」だったが、_activeManagedWindowHandle は
+        // Windowz の非アクティブ化でクリアされるため、別アプリを使っている最中に走った
+        // レイアウト更新でも前景を奪っていた。
+        bool bringToFront = activate ||
+                            (targetHandle != _activeManagedWindowHandle && IsLogicalWindowForeground());
         if (!TryGetManagedWindowBounds(out var bounds))
         {
-            bool activatedAtCurrentBounds = TryActivateManagedWindowAtCurrentBounds(targetHandle, bringToFront);
+            bool deferredAtCurrentBounds = TryActivateManagedWindowAtCurrentBounds(targetHandle, bringToFront);
             _activeManagedWindowHandle = targetHandle;
+            MinimizeManagedWindowsExcept(keepUntilShown);
 
-            if (deferPreviousWindowMinimize && activatedAtCurrentBounds)
-            {
-                MinimizeManagedWindowsExcept(targetHandle);
-            }
+            if (deferPreviousWindowMinimize || deferredAtCurrentBounds)
+                CompleteSwitchWhenShown(targetHandle, minimizeOthers: deferPreviousWindowMinimize,
+                    relayout: false, activate: deferredAtCurrentBounds);
 
             return;
         }
 
-        ActivateManagedWindow(
+        bool targetWasShown = IsShownNormally(targetHandle);
+
+        bool foregroundDeferred = ActivateManagedWindow(
             targetHandle,
             bounds.Left,
             bounds.Top,
@@ -202,14 +210,223 @@ public partial class MainWindow
             bringToFront);
 
         _activeManagedWindowHandle = targetHandle;
+        MinimizeManagedWindowsExcept(keepUntilShown);
 
-        if (deferPreviousWindowMinimize &&
-            NativeMethods.IsWindow(targetHandle) &&
-            NativeMethods.IsWindowVisible(targetHandle) &&
-            !NativeMethods.IsIconic(targetHandle))
+        if (deferPreviousWindowMinimize || !targetWasShown || foregroundDeferred)
         {
-            MinimizeManagedWindowsExcept(targetHandle);
+            CompleteSwitchWhenShown(targetHandle, minimizeOthers: deferPreviousWindowMinimize,
+                relayout: !targetWasShown, activate: foregroundDeferred);
         }
+
+        ScheduleLayoutVerification(targetHandle);
+    }
+
+    // ── 配置の確認 ──
+    // 配置は相手スレッドへ非同期に依頼するため、アプリ側の状態遷移 (最小化からの復元直後など) と
+    // 重なると反映されないことがある。少し後に実際の位置を確かめ、ずれていれば置き直す。
+    private const int LayoutVerificationIntervalMs = 120;
+    private const int LayoutVerificationMaxChecks = 5;
+    private DispatcherTimer? _layoutVerificationTimer;
+    private IntPtr _layoutVerificationTarget;
+    private int _layoutVerificationChecks;
+
+    private void ScheduleLayoutVerification(IntPtr targetHandle)
+    {
+        _layoutVerificationTarget = targetHandle;
+        _layoutVerificationChecks = 0;
+        if (_layoutVerificationTimer == null)
+        {
+            _layoutVerificationTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(LayoutVerificationIntervalMs)
+            };
+            _layoutVerificationTimer.Tick += (_, _) => VerifySingleWindowLayout();
+        }
+        _layoutVerificationTimer.Stop();
+        _layoutVerificationTimer.Start();
+    }
+
+    private void VerifySingleWindowLayout()
+    {
+        var target = _layoutVerificationTarget;
+        if (++_layoutVerificationChecks > LayoutVerificationMaxChecks ||
+            target == IntPtr.Zero ||
+            target != GetCurrentActiveManagedWindowHandle() ||
+            ResolveManagedWindowLayoutTarget().Mode != ManagedWindowLayoutMode.SingleWindow ||
+            _isDragging ||
+            _managedWindowMoveOrSizeInProgress)
+        {
+            _layoutVerificationTimer?.Stop();
+            return;
+        }
+
+        // 表示待ちの間は待つ (表示されたら CompleteSwitchWhenShown 側が置き直す)
+        if (!IsShownNormally(target))
+            return;
+
+        if (!TryGetManagedWindowBounds(out var expected) ||
+            !NativeMethods.TryGetVisibleWindowRect(target, out var actual))
+        {
+            return;
+        }
+
+        const int tolerancePx = 2;
+        bool matches =
+            Math.Abs(actual.Left - expected.Left) <= tolerancePx &&
+            Math.Abs(actual.Top - expected.Top) <= tolerancePx &&
+            Math.Abs(actual.Width - expected.Width) <= tolerancePx &&
+            Math.Abs(actual.Height - expected.Height) <= tolerancePx;
+        if (matches)
+        {
+            _layoutVerificationTimer?.Stop();
+            return;
+        }
+
+        ActivationLog.Write("SingleLayout",
+            $"verify: {ActivationLog.Describe(target)} is at ({actual.Left},{actual.Top},{actual.Width}x{actual.Height}), " +
+            $"expected ({expected.Left},{expected.Top},{expected.Width}x{expected.Height}) -> re-apply " +
+            $"#{_layoutVerificationChecks}");
+
+        _windowManager.InvalidatePositionCache(target);
+        RunManagedWindowSync(() =>
+        {
+            _windowManager.ActivateManagedWindow(
+                target,
+                expected.Left,
+                expected.Top,
+                expected.Width,
+                expected.Height,
+                bringToFront: false,
+                _mainWindowHandle);
+        }, ManagedWindowEventIgnoreDurationMs);
+    }
+
+    /// <summary>Windowz 本体か、いずれかの managed ウィンドウ (そのダイアログを含む) が前景か。</summary>
+    private bool IsLogicalWindowForeground()
+    {
+        var foreground = NativeMethods.GetForegroundWindow();
+        return foreground != IntPtr.Zero &&
+               (foreground == _mainWindowHandle ||
+                FindExternallyManagedTabForForegroundWindow(foreground) != null);
+    }
+
+    private static bool IsShownNormally(IntPtr handle) =>
+        NativeMethods.IsWindow(handle) &&
+        NativeMethods.IsWindowVisible(handle) &&
+        !NativeMethods.IsIconic(handle);
+
+    // ── タブ切替の後始末 ──
+    // 表示・配置は相手スレッドへ非同期に依頼するので、呼んだ直後にはまだ最小化のままのことがある。
+    // ・前のタブのウィンドウを先に最小化すると一瞬デスクトップが透けるため、新しいウィンドウが
+    //   表示されるまで (最大 SwitchCompletionTimeoutMs) UI スレッドを止めずに待ってから最小化する。
+    // ・最小化中は正しいフレーム寸法が取れないので、表示後にもう一度配置し直す。
+    // ・最小化中に前景にするとアプリがフォーカスを復元できないので、前景化も表示後に行う。
+    private const int SwitchCompletionTimeoutMs = 600;
+    private DispatcherTimer? _switchCompletionTimer;
+    private IntPtr _switchCompletionTarget;
+    private long _switchCompletionDeadline;
+    private bool _switchCompletionMinimizeOthers;
+    private bool _switchCompletionRelayout;
+    private bool _switchCompletionActivate;
+
+    private void CompleteSwitchWhenShown(IntPtr targetHandle, bool minimizeOthers, bool relayout, bool activate)
+    {
+        if (_switchCompletionTarget == targetHandle && _switchCompletionTimer?.IsEnabled == true)
+        {
+            _switchCompletionMinimizeOthers |= minimizeOthers;
+            _switchCompletionRelayout |= relayout;
+            _switchCompletionActivate |= activate;
+        }
+        else
+        {
+            _switchCompletionTarget = targetHandle;
+            _switchCompletionMinimizeOthers = minimizeOthers;
+            _switchCompletionRelayout = relayout;
+            _switchCompletionActivate = activate;
+        }
+        _switchCompletionDeadline = Environment.TickCount64 + SwitchCompletionTimeoutMs;
+
+        if (IsShownNormally(targetHandle))
+        {
+            FinishSwitchCompletion();
+            return;
+        }
+
+        _switchCompletionTimer ??= CreateSwitchCompletionTimer();
+        _switchCompletionTimer.Start();
+    }
+
+    private DispatcherTimer CreateSwitchCompletionTimer()
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(15)
+        };
+        timer.Tick += (_, _) =>
+        {
+            if (IsShownNormally(_switchCompletionTarget) ||
+                Environment.TickCount64 >= _switchCompletionDeadline ||
+                !NativeMethods.IsWindow(_switchCompletionTarget))
+            {
+                FinishSwitchCompletion();
+            }
+        };
+        return timer;
+    }
+
+    private void FinishSwitchCompletion()
+    {
+        _switchCompletionTimer?.Stop();
+        var target = _switchCompletionTarget;
+        bool minimizeOthers = _switchCompletionMinimizeOthers;
+        bool relayout = _switchCompletionRelayout;
+        bool activate = _switchCompletionActivate;
+        _switchCompletionTarget = IntPtr.Zero;
+
+        // 待っている間に別のタブへ切り替わっていたら、その切替側に任せる。
+        // _activeManagedWindowHandle は Windowz の非アクティブ化でクリアされるので使わない。
+        if (target == IntPtr.Zero || target != GetCurrentActiveManagedWindowHandle() ||
+            WindowState == WindowState.Minimized)
+        {
+            ActivationLog.Write("Switch",
+                $"completion dropped target={ActivationLog.Describe(target)} " +
+                $"current={ActivationLog.Describe(GetCurrentActiveManagedWindowHandle())} state={WindowState}");
+            return;
+        }
+
+        ActivationLog.Write("Switch",
+            $"completion target={ActivationLog.Describe(target)} shown={IsShownNormally(target)} " +
+            $"minimizeOthers={minimizeOthers} relayout={relayout} activate={activate} " +
+            $"fg={ActivationLog.Describe(NativeMethods.GetForegroundWindow())}");
+
+        if (relayout && IsShownNormally(target))
+        {
+            // 表示前に算出した位置はフレーム寸法が不正確なことがある。前景は動かさずに置き直す。
+            _activeManagedWindowHandle = target;
+            UpdateManagedWindowLayout(activate: false);
+        }
+
+        // 待っている間にユーザーが別のアプリへ移っていたら前景を奪わない
+        if (activate && IsLogicalWindowForeground())
+        {
+            var activationTarget = NativeMethods.GetManagedActivationTarget(target);
+            bool ok = NativeMethods.ForceForegroundWindow(activationTarget);
+            ActivationLog.Write("Switch",
+                $"deferred foreground {ActivationLog.Describe(activationTarget)} ok={ok}");
+            if (ok)
+                Services.WindowManager.PlaceWindowzBehindManagedWindow(target, _mainWindowHandle);
+            _activeManagedWindowHandle = target;
+        }
+
+        // 前景を渡した後で前のタブのウィンドウを最小化する
+        if (minimizeOthers && ResolveManagedWindowLayoutTarget().Mode == ManagedWindowLayoutMode.SingleWindow)
+            MinimizeManagedWindowsExcept(target);
+    }
+
+    private void CancelSwitchCompletion()
+    {
+        _switchCompletionTimer?.Stop();
+        _switchCompletionTarget = IntPtr.Zero;
     }
 
     private bool TryGetManagedWindowSwitchSource(IntPtr targetHandle, out IntPtr previousHandle)
@@ -233,25 +450,22 @@ public partial class MainWindow
         return true;
     }
 
+    /// <returns>前景化を表示後まで見送ったとき true。</returns>
     private bool TryActivateManagedWindowAtCurrentBounds(IntPtr targetHandle, bool bringToFront)
     {
         if (!NativeMethods.TryGetVisibleWindowRect(targetHandle, out var currentRect))
             return false;
 
-        ActivateManagedWindow(
+        return ActivateManagedWindow(
             targetHandle,
             currentRect.Left,
             currentRect.Top,
             Math.Max(1, currentRect.Width),
             Math.Max(1, currentRect.Height),
             bringToFront);
-
-        return NativeMethods.IsWindow(targetHandle) &&
-               NativeMethods.IsWindowVisible(targetHandle) &&
-               !NativeMethods.IsIconic(targetHandle);
     }
 
-    private void ActivateManagedWindow(
+    private bool ActivateManagedWindow(
         IntPtr handle,
         int left,
         int top,
@@ -259,9 +473,10 @@ public partial class MainWindow
         int height,
         bool bringToFront)
     {
+        bool foregroundDeferred = false;
         RunManagedWindowSync(() =>
         {
-            _windowManager.ActivateManagedWindow(
+            foregroundDeferred = _windowManager.ActivateManagedWindow(
                 handle,
                 left,
                 top,
@@ -270,6 +485,7 @@ public partial class MainWindow
                 bringToFront,
                 _mainWindowHandle);
         }, ManagedWindowEventIgnoreDurationMs);
+        return foregroundDeferred;
     }
 
     private void MinimizeManagedWindowsExcept(IntPtr targetHandle)
@@ -730,7 +946,8 @@ public partial class MainWindow
                 0,
                 NativeMethods.SWP_NOMOVE |
                 NativeMethods.SWP_NOSIZE |
-                NativeMethods.SWP_NOACTIVATE);
+                NativeMethods.SWP_NOACTIVATE |
+                NativeMethods.SWP_ASYNCWINDOWPOS);
 
             if (topTileHwnd == IntPtr.Zero)
                 topTileHwnd = handle;

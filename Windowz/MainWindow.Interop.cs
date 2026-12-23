@@ -10,7 +10,6 @@ public partial class MainWindow
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         const int WM_ACTIVATE = 0x0006;
-        const int WM_WINDOWPOSCHANGED = 0x0047;
         const int WM_MOUSEACTIVATE = 0x0021;
         const int WM_NCHITTEST = 0x0084;
         const int WM_NCPAINT   = 0x0085;
@@ -24,22 +23,9 @@ public partial class MainWindow
 
         // 外部の managed HWND と Windowz の間を移動した場合、WPF Activated や
         // EVENT_SYSTEM_FOREGROUND が通知されないことがある。WM_ACTIVATE は HWND 自身に
-        // 届くため、タスクバー前景化の最終フォールバックとして使用する。
+        // 届くため、調停の合図に加える (何度要求しても 1 回にまとまる)。
         if (msg == WM_ACTIVATE && (wParam.ToInt64() & 0xFFFF) != 0)
-        {
-            Dispatcher.BeginInvoke(
-                DispatcherPriority.Normal,
-                () => HandleWindowzForegroundEvent());
-        }
-
-        // タスクバークリックで Z-order だけが変わる場合は WM_ACTIVATE と WinEvent の
-        // どちらも来ないため、位置変更完了後にも同じ条件付きフォールバックを確認する。
-        if (msg == WM_WINDOWPOSCHANGED)
-        {
-            Dispatcher.BeginInvoke(
-                DispatcherPriority.Background,
-                () => HandleWindowzForegroundEvent());
-        }
+            RequestForegroundReconcile("WM_ACTIVATE");
 
         // RDP connect/disconnect and display configuration changes can leave a
         // maximized borderless window using the previous monitor work area.

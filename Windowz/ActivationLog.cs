@@ -34,10 +34,7 @@ internal static class ActivationLog
 
             if (EnabledInternal)
             {
-                string dir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "WindowzTabManager",
-                    "logs");
+                string dir = AppPaths.LogDirectory;
                 Directory.CreateDirectory(dir);
                 LogFilePath = Path.Combine(dir, "activation.log");
                 StartTick = Environment.TickCount64;

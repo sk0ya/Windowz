@@ -17,9 +17,7 @@ public class WebViewEnvironmentService
         {
             if (_environment != null) return _environment;
 
-            var userDataFolder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Wind", "WebView2Data");
+            var userDataFolder = Path.Combine(AppPaths.LegacyDataDirectory, "WebView2Data");
 
             _environment = await CoreWebView2Environment.CreateAsync(
                 null, userDataFolder);

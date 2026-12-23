@@ -264,6 +264,7 @@ internal static partial class WindowManagerIntegrationTests
         Assert(IsIconic(win.Handle), "前提: ウィンドウが最小化されているべき。");
 
         mgr.ActivateManagedWindow(win.Handle, x: 100, y: 100, width: 200, height: 150, bringToFront: false);
+        PumpUntil(() => !IsIconic(win.Handle));
 
         Assert(!IsIconic(win.Handle), "ActivateManagedWindow は最小化ウィンドウを復元するべき。");
     }
@@ -338,6 +339,7 @@ internal static partial class WindowManagerIntegrationTests
 
         mgr.TryManageWindow(win.Handle);
         mgr.MinimizeManagedWindow(win.Handle);
+        PumpUntil(() => IsIconic(win.Handle));
 
         Assert(IsIconic(win.Handle), "MinimizeManagedWindow はウィンドウをアイコン化するべき。");
     }
@@ -366,6 +368,7 @@ internal static partial class WindowManagerIntegrationTests
             "前提: HideFromTaskbar 適用後は tool window になっているべき。");
 
         mgr.MinimizeManagedWindow(win.Handle);
+        PumpUntil(() => !IsWindowVisible(win.Handle));
 
         Assert(!IsWindowVisible(win.Handle),
             "HideFromTaskbar 対象は最小化ではなく非表示にするべき。");
@@ -386,6 +389,7 @@ internal static partial class WindowManagerIntegrationTests
         mgr.TryManageWindow(winC.Handle);
 
         mgr.MinimizeAllManagedWindowsExcept(winB.Handle);
+        PumpUntil(() => IsIconic(winA.Handle) && IsIconic(winC.Handle));
 
         Assert( IsIconic(winA.Handle), "A は最小化されるべき。");
         Assert(!IsIconic(winB.Handle), "B (除外指定) は最小化されないべき。");
@@ -728,6 +732,24 @@ internal static partial class WindowManagerIntegrationTests
         popup.Dispose();
         manager.ActivateManagedWindow(parent.Handle, 50, 60, 400, 300, bringToFront: true);
         Assert(GetForegroundWindow() == parent.Handle, "子ウィンドウを閉じた後は親を前景化すること。");
+    }
+
+    /// <summary>
+    /// 表示状態の変更は ShowWindowAsync / SWP_ASYNCWINDOWPOS で依頼される (相手がハングしても
+    /// Windowz を止めないため)。テストのウィンドウはこのスレッドのものなので、メッセージを処理して反映させる。
+    /// </summary>
+    private static void PumpUntil(Func<bool> condition, int timeoutMs = 1000)
+    {
+        var until = Environment.TickCount64 + timeoutMs;
+        while (!condition() && Environment.TickCount64 < until)
+        {
+            while (PeekMessage(out var msg, IntPtr.Zero, 0, 0, PM_REMOVE))
+            {
+                TranslateMessage(ref msg);
+                DispatchMessage(ref msg);
+            }
+            Thread.Sleep(5);
+        }
     }
 
     private static bool IsWindowBefore(IntPtr first, IntPtr second)

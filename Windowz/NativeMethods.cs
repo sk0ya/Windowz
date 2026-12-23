@@ -123,6 +123,42 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+    /// <summary>
+    /// 他プロセスのウィンドウには ShowWindow ではなくこちらを使う。ShowWindow は相手スレッドの
+    /// 処理完了を待つため、相手がハングしていると Windowz の UI スレッドまで止まる。
+    /// </summary>
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsHungAppWindow(IntPtr hWnd);
+
+    /// <summary>前景プロセスが、指定プロセスに前景化の権限を渡す。</summary>
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public RECT rcCaret;
+    }
+
+    /// <summary>他スレッドのアクティブ/フォーカスウィンドウを、メッセージを送らずに取得する。</summary>
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -310,42 +346,109 @@ internal static class NativeMethods
             return foreground;
 
         var popup = GetLastActivePopup(GetAncestor(handle, GA_ROOTOWNER));
-        if (IsOwnedByWindow(popup, handle) && IsWindowVisible(popup) &&
-            !IsIconic(popup) && IsWindowEnabled(popup))
-            return popup;
+        if (IsOwnedByWindow(popup, handle) && IsWindowEnabled(popup))
+        {
+            if (IsWindowVisible(popup) && !IsIconic(popup))
+                return popup;
+
+            // モーダルダイアログ中 (本体が無効) は、本体を最小化から戻した直後でダイアログが
+            // まだ再表示されていなくてもダイアログを対象にする。無効な本体を前景にすると
+            // どこにもキーボードフォーカスが無くなる。
+            if (!IsWindowEnabled(handle))
+                return popup;
+        }
+
+        // 本体が無効なのに GetLastActivePopup がダイアログを返さないことがある
+        // (最小化で一緒に隠れたダイアログなど)。本体に所有された有効なウィンドウを直接探す。
+        if (!IsWindowEnabled(handle))
+        {
+            var owned = FindEnabledOwnedWindow(handle);
+            if (owned != IntPtr.Zero)
+                return owned;
+        }
 
         return handle;
     }
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumThreadWindows(uint dwThreadId, EnumWindowsProc lpfn, IntPtr lParam);
+
     /// <summary>
-    /// Brings the specified window to the foreground even when another process
-    /// currently owns the foreground lock. Uses AttachThreadInput to temporarily
-    /// share input state with the current foreground thread.
+    /// owner と同じスレッドのトップレベルウィンドウから、owner に所有された有効なウィンドウを探す。
+    /// 表示中のものを優先する。メッセージは送らない。
+    /// </summary>
+    public static IntPtr FindEnabledOwnedWindow(IntPtr owner)
+    {
+        var thread = GetWindowThreadProcessId(owner, out _);
+        if (thread == 0)
+            return IntPtr.Zero;
+
+        IntPtr visible = IntPtr.Zero;
+        IntPtr hidden = IntPtr.Zero;
+        EnumThreadWindows(thread, (hWnd, _) =>
+        {
+            if (hWnd != owner && IsWindowEnabled(hWnd) && IsOwnedByWindow(hWnd, owner))
+            {
+                if (IsWindowVisible(hWnd))
+                {
+                    visible = hWnd;
+                    return false;
+                }
+                if (hidden == IntPtr.Zero)
+                    hidden = hWnd;
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        return visible != IntPtr.Zero ? visible : hidden;
+    }
+
+    /// <summary>
+    /// 指定ウィンドウを前景にする。
+    /// <para>
+    /// Windowz 自身が前景なら SetForegroundWindow はそのまま許可される。そうでないときだけ、
+    /// 現在の前景スレッドに一時的に入力をアタッチして前景ロックを越える。
+    /// </para>
+    /// <para>
+    /// 対象スレッドにはアタッチしない。アタッチ中に対象がハングしていると Windowz まで止まる。
+    /// また以前ここで呼んでいた SetFocus(対象) は、アプリ自身のフォーカス復元 (WM_ACTIVATE) を
+    /// 上書きして編集欄などからフォーカスを奪っていた。フォーカスの復元はアプリに任せる。
+    /// </para>
     /// </summary>
     public static bool ForceForegroundWindow(IntPtr hWnd)
     {
+        if (hWnd == IntPtr.Zero || !IsWindow(hWnd))
+            return false;
+
         var foregroundWindow = GetForegroundWindow();
         if (foregroundWindow == hWnd) return true;
 
-        var foregroundThread = GetWindowThreadProcessId(foregroundWindow, out _);
-        var targetThread = GetWindowThreadProcessId(hWnd, out _);
         var currentThread = GetCurrentThreadId();
-        bool attachedForeground = false;
-        bool attachedTarget = false;
+        var foregroundThread = foregroundWindow != IntPtr.Zero
+            ? GetWindowThreadProcessId(foregroundWindow, out _)
+            : 0;
 
+        // まず素直に頼む。Windowz が前景ならたいていこれで通り、他スレッドへのアタッチも要らない。
+        if (SetForegroundWindow(hWnd) && GetForegroundWindow() == hWnd)
+            return true;
+
+        // 拒否された (前景ロック・起動直後でユーザー入力がまだ無い等)。
+        // 前景スレッドと対象スレッドに一時的に入力をアタッチして、同じ入力状態の中で切り替える。
+        // 応答しないスレッドにはアタッチしない (アタッチ中の呼び出しがハングに巻き込まれる)。
+        var targetThread = GetWindowThreadProcessId(hWnd, out _);
+        bool attachedForeground =
+            foregroundThread != 0 && foregroundThread != currentThread &&
+            !IsHungAppWindow(foregroundWindow) &&
+            AttachThreadInput(currentThread, foregroundThread, true);
+        bool attachedTarget =
+            targetThread != 0 && targetThread != currentThread && targetThread != foregroundThread &&
+            !IsHungAppWindow(hWnd) &&
+            AttachThreadInput(currentThread, targetThread, true);
         try
         {
-            if (foregroundThread != 0 && foregroundThread != currentThread)
-                attachedForeground = AttachThreadInput(currentThread, foregroundThread, true);
-
-            if (targetThread != 0 && targetThread != currentThread && targetThread != foregroundThread)
-                attachedTarget = AttachThreadInput(currentThread, targetThread, true);
-
-            bool requested = SetForegroundWindow(hWnd);
-            if (requested && targetThread != 0)
-                SetFocus(hWnd);
-
-            return requested && GetForegroundWindow() == hWnd;
+            SetForegroundWindow(hWnd);
+            return GetForegroundWindow() == hWnd;
         }
         finally
         {

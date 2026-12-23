@@ -31,9 +31,7 @@ public sealed class SettingsManager
     public SettingsManager(string? settingsDirectory)
     {
         string appDataPath = string.IsNullOrWhiteSpace(settingsDirectory)
-            ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WindowzTabManager")
+            ? AppPaths.DataDirectory
             : settingsDirectory;
 
         Directory.CreateDirectory(appDataPath);

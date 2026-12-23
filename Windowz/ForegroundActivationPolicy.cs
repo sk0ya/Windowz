@@ -18,93 +18,9 @@ public static class ForegroundActivationPolicy
     public const int RestoreGraceMs = 400;
 
     /// <summary>
-    /// managed ウィンドウの前景化イベントを「自分が前景を奪い返しただけ」として
-    /// 復活させる上限のイベント経過時間。これを超えた古いイベントは破棄する。
-    /// </summary>
-    public const int StaleManagedEventReviveWindowMs = 750;
-
-    /// <summary>
-    /// タスクバークリック後に届いた Windowz の前景イベントをユーザー操作として
-    /// 相関できる上限。
+    /// Windowz の前景化をタスクバークリックによるものとして相関できる上限。
     /// </summary>
     public const int TaskbarClickCorrelationMs = 1500;
-
-    /// <summary>
-    /// OUTOFCONTEXT の WinEvent は Dispatcher に届くまでに古くなることがあるため、
-    /// 到着時点の前景と食い違うイベントは原則破棄する。
-    /// ただし managed タブのウィンドウの前景化は、ユーザーがタスクバー等で明示的に
-    /// そのアプリを選んだ操作である。Windowz 自身の昇格処理 (ForceForegroundWindow) が
-    /// 前景を奪い返しただけの場合に破棄すると、その選択操作が無視されてしまうため処理する。
-    /// </summary>
-    /// <param name="foregroundMatchesEvent">現在の前景がイベントの HWND と同一グループか。</param>
-    /// <param name="eventMatchesManagedTab">イベントの HWND が managed タブに紐づくか。</param>
-    /// <param name="foregroundIsWindowz">現在の前景が Windowz 本体か。</param>
-    /// <param name="foregroundIsActiveManagedWindow">現在の前景が現アクティブタブの managed ウィンドウか。</param>
-    /// <param name="eventAgeMs">イベント発生から現在までの経過時間 (ms)。</param>
-    public static bool ShouldProcessForegroundEvent(
-        bool foregroundMatchesEvent,
-        bool eventMatchesManagedTab,
-        bool foregroundIsWindowz,
-        bool foregroundIsActiveManagedWindow,
-        long eventAgeMs)
-    {
-        return ShouldProcessForegroundEvent(
-            foregroundMatchesEvent,
-            eventMatchesManagedTab,
-            eventIsWindowz: false,
-            followsRecentTaskbarClick: false,
-            foregroundIsWindowz,
-            foregroundIsActiveManagedWindow,
-            eventAgeMs);
-    }
-
-    public static bool ShouldProcessForegroundEvent(
-        bool foregroundMatchesEvent,
-        bool eventMatchesManagedTab,
-        bool eventIsWindowz,
-        bool followsRecentTaskbarClick,
-        bool foregroundIsWindowz,
-        bool foregroundIsActiveManagedWindow,
-        long eventAgeMs)
-    {
-        if (foregroundMatchesEvent)
-            return true;
-
-        // ここから先は「到着時の前景と食い違うイベントを復活させる」経路。
-        // どの経路にも上限を設けて、Dispatcher に数秒滞留したイベントで勝手に
-        // タブが切り替わったり Windowz が前へ出たりしないようにする。
-        //
-        // なお eventAgeMs (Dispatcher の滞留時間) と followsRecentTaskbarClick が
-        // 見ている間隔 (クリック→イベント発生) は別の量である。クリックから
-        // 1400ms 後に発生したイベントでも、滞留していなければ age は数 ms になる。
-
-        // Windowz は Activated を通知しないことがある。タスクバークリック直後の
-        // Windowz 前景イベントなら、到着時に managed window へ前景を渡し終えて
-        // 食い違っていてもユーザー操作として処理する。
-        //
-        // この経路のイベントは、昇格処理が応答の遅い managed プロセスを待つ間に
-        // 滞留しやすい (ManagedPromotionRetryDelaysMs は最大 1000ms 待つ)。
-        // また復活の条件が「前景が Windowz か現アクティブタブ」なので、
-        // 第三のアプリから前景を奪う危険がない。managed 経路より緩い上限を使う。
-        if (eventIsWindowz && followsRecentTaskbarClick)
-        {
-            return eventAgeMs <= TaskbarClickCorrelationMs &&
-                   (foregroundIsWindowz || foregroundIsActiveManagedWindow);
-        }
-
-        // managed タブに紐づかないウィンドウの古いイベントは破棄する。
-        // (古いイベントで最小化中の Windowz を復元してタスクバー操作が反転するのを防ぐ)
-        if (!eventMatchesManagedTab)
-            return false;
-
-        // 十分に古いイベントは、奪い返しではなく本当に陳腐化したものとして破棄する。
-        if (eventAgeMs > StaleManagedEventReviveWindowMs)
-            return false;
-
-        // 前景を持っているのが Windowz 自身か現アクティブタブのウィンドウなら、
-        // 前景の奪い返しは Windowz 側の昇格処理が原因。ユーザーの選択を優先する。
-        return foregroundIsWindowz || foregroundIsActiveManagedWindow;
-    }
 
     /// <summary>
     /// タスクバー再クリックによる Windowz 最小化を見送る理由。
@@ -220,22 +136,6 @@ public static class ForegroundActivationPolicy
 
         long elapsed = eventTick - taskbarClickTick;
         return elapsed >= 0 && elapsed <= TaskbarClickCorrelationMs;
-    }
-
-    /// <summary>
-    /// 昇格処理を中止すべきかを判定する。別の managed タブのウィンドウが前景を
-    /// 取っている場合、ユーザーがタスクバー等でそのアプリを選んだということなので、
-    /// 旧タブを前景へ引き戻してはならない (リトライ中も同じ)。
-    /// </summary>
-    public static bool ShouldAbortPromotion(
-        bool foregroundIsWindowz,
-        bool foregroundIsPromotionTarget,
-        bool foregroundIsOtherManagedWindow)
-    {
-        if (foregroundIsWindowz || foregroundIsPromotionTarget)
-            return false;
-
-        return foregroundIsOtherManagedWindow;
     }
 
     /// <summary>最小化からの復元直後の猶予時間内かを判定する。</summary>

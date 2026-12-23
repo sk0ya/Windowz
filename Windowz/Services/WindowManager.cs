@@ -162,6 +162,10 @@ public class WindowManager
         // 最小化・最大化中のインセットは通常表示と違うので、その場合は表示時に取る。
         TryCacheFrameInsets(handle);
 
+        // タブ切替の表示・最小化は ShowWindowAsync で相手スレッドに任せるため、
+        // その都度アニメーションを無効化して戻すことができない。管理中はずっと無効にしておく。
+        SetTransitionsDisabled(handle, disabled: true);
+
         return true;
     }
 
@@ -170,7 +174,16 @@ public class WindowManager
         return _managedWindowStates.ContainsKey(handle);
     }
 
-    public void ActivateManagedWindow(
+    /// <summary>
+    /// managed window を (x, y, width, height) の可視領域に配置し、bringToFront なら前景にする。
+    /// </summary>
+    /// <returns>
+    /// 前景化を見送ったとき true。最小化中のウィンドウは表示を非同期に依頼しただけで
+    /// まだ最小化のままであり、その状態で前景にするとアプリがフォーカスを復元できない
+    /// (最小化中のアクティブ化ではキーボードフォーカスが失われる)。呼び出し側は表示を
+    /// 待ってから <see cref="NativeMethods.ForceForegroundWindow"/> する。
+    /// </returns>
+    public bool ActivateManagedWindow(
         IntPtr handle,
         int x,
         int y,
@@ -180,11 +193,11 @@ public class WindowManager
         IntPtr windWindowHandle = default,
         bool setZOrder = true)
     {
-        if (!_managedWindowStates.ContainsKey(handle)) return;
+        if (!_managedWindowStates.ContainsKey(handle)) return false;
         if (!NativeMethods.IsWindow(handle))
         {
             ForgetManagedWindow(handle);
-            return;
+            return false;
         }
 
         // 所有ダイアログの表示中は親の Z-order を変更しない。
@@ -204,12 +217,24 @@ public class WindowManager
 
         if (!alreadyVisible)
         {
-            // SW_SHOWNOACTIVATE: 最小化ウィンドウも復元するが、フォーカスは奪わない。
-            // bringToFront=true の場合は後続の ForceForegroundWindow で明示的にフォーカスを渡す。
-            ShowWindowNoAnimation(handle, NativeMethods.SW_SHOWNOACTIVATE);
-
-            // 最小化中に取ったインセットは使えないので、表示した状態で取り直す
-            _frameInsetsCache.Remove(handle);
+            // 非同期: 相手がハングしていても Windowz は待たない。後続の SetWindowPos も
+            // 同じスレッドのキューに積まれるので、復元 → 配置の順に処理される。
+            if (bringToFront)
+            {
+                // 前景にする復元は、タスクバーから手で戻したときと同じく相手スレッド自身に
+                // 「復元してアクティブ化」させる (SW_RESTORE)。最小化されたアプリはスレッド内で
+                // 「アクティブだがフォーカスなし」のまま残っており、外から SetForegroundWindow
+                // しても WM_ACTIVATE が来ないためフォーカスを戻せない (編集欄に入力できない)。
+                NativeMethods.GetWindowThreadProcessId(handle, out uint pid);
+                if (pid != 0)
+                    NativeMethods.AllowSetForegroundWindow((int)pid);
+                ShowWindowNoAnimation(handle, NativeMethods.SW_RESTORE);
+            }
+            else
+            {
+                // SW_SHOWNOACTIVATE: 最小化ウィンドウも復元するが、フォーカスは奪わない。
+                ShowWindowNoAnimation(handle, NativeMethods.SW_SHOWNOACTIVATE);
+            }
         }
 
         ConvertVisibleBoundsToWindowBounds(
@@ -239,7 +264,7 @@ public class WindowManager
             {
                 if (setZOrder)
                     RepairManagedWindowZOrder(handle, windWindowHandle);
-                return;
+                return false;
             }
 
             _lastAsyncPos[handle] = (windowX, windowY, windowWidth, windowHeight);
@@ -248,13 +273,15 @@ public class WindowManager
                 setZOrder ? NativeMethods.HWND_TOP : IntPtr.Zero,
                 windowX, windowY, windowWidth, windowHeight,
                 flags | NativeMethods.SWP_ASYNCWINDOWPOS);
-            return;
+            return false;
         }
 
-        // アクティブ化・復元パス: 同期 SetWindowPos で確定する。
+        // アクティブ化・復元パス。
+        // 他プロセスのウィンドウへの同期 SetWindowPos は相手の応答を待つため、ハング中の
+        // アプリがあると Windowz ごと固まる。ここでも ASYNCWINDOWPOS でポストする。
         // 次回の MoveManagedWindowAsync が古い位置をキャッシュヒットしないよう _lastAsyncPos をクリア。
         _lastAsyncPos.Remove(handle);
-        flags |= NativeMethods.SWP_SHOWWINDOW;
+        flags |= NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_ASYNCWINDOWPOS;
 
         bool positioned = NativeMethods.SetWindowPos(
             handle,
@@ -265,9 +292,12 @@ public class WindowManager
             windowHeight,
             flags);
 
-        if (!positioned)
+        if (bringToFront && !alreadyVisible)
         {
-            NativeMethods.MoveWindow(handle, windowX, windowY, windowWidth, windowHeight, true);
+            ActivationLog.Write("WinMgr",
+                $"ActivateManagedWindow {ActivationLog.Describe(handle)} shown async; foreground deferred " +
+                $"rect=({windowX},{windowY},{windowWidth}x{windowHeight})");
+            return true;
         }
 
         bool foregroundActivated = false;
@@ -285,7 +315,7 @@ public class WindowManager
                 NativeMethods.GetManagedActivationTarget(handle));
             ActivationLog.Write("WinMgr",
                 $"ActivateManagedWindow {ActivationLog.Describe(handle)} bringToFront " +
-                $"alreadyVisible={alreadyVisible} positioned={positioned} " +
+                $"alreadyVisible={alreadyVisible} positioned={positioned} rect=({windowX},{windowY},{windowWidth}x{windowHeight}) flags=0x{flags:X} setZ={setZOrder} " +
                 $"foregroundActivated={foregroundActivated} " +
                 $"fgBefore={ActivationLog.Describe(foregroundBefore)} " +
                 $"fgAfter={ActivationLog.Describe(NativeMethods.GetForegroundWindow())}");
@@ -303,6 +333,8 @@ public class WindowManager
 
         if (bringToFront && foregroundActivated && topmostWindowsBeforeActivation is { Count: > 0 })
             RestoreTopmostWindowOrder(topmostWindowsBeforeActivation);
+
+        return false;
     }
 
     private static void RepairManagedWindowZOrder(IntPtr handle, IntPtr windWindowHandle)
@@ -321,7 +353,8 @@ public class WindowManager
             0,
             NativeMethods.SWP_NOMOVE |
             NativeMethods.SWP_NOSIZE |
-            NativeMethods.SWP_NOACTIVATE);
+            NativeMethods.SWP_NOACTIVATE |
+            NativeMethods.SWP_ASYNCWINDOWPOS);
 
         if (windWindowHandle != default &&
             NativeMethods.IsWindow(windWindowHandle) &&
@@ -331,41 +364,33 @@ public class WindowManager
         }
     }
 
-    // フォアグラウンド権限のない (=フォアグラウンドスレッドに未アタッチの) プロセスからの
-    // SetWindowPos による Z-order 挿入は、ForceForegroundWindow 直後でもサイレントに無視されうる。
-    // ForceForegroundWindow と同じ AttachThreadInput のトリックで一時的に対象スレッドへ
-    // 入力を共有し、その間に Windowz を managed window の直後へ挿入する。
-    private static void PlaceWindowzBehindManagedWindow(IntPtr handle, IntPtr windWindowHandle)
+    /// <summary>
+    /// Windowz を managed window の直後 (すぐ下) に挿入する。
+    /// 動かすのは Windowz 自身のウィンドウだけなので同期でよく、相手スレッドへのアタッチも要らない
+    /// (以前は対象スレッドにアタッチしており、対象がハングすると Windowz も止まっていた)。
+    /// </summary>
+    public static void PlaceWindowzBehindManagedWindow(IntPtr handle, IntPtr windWindowHandle)
     {
-        var targetThread = NativeMethods.GetWindowThreadProcessId(handle, out _);
-        var currentThread = NativeMethods.GetCurrentThreadId();
-        bool attachedTarget = false;
-
-        try
+        if (handle == IntPtr.Zero || windWindowHandle == IntPtr.Zero ||
+            !NativeMethods.IsWindow(handle) || !NativeMethods.IsWindow(windWindowHandle))
         {
-            if (targetThread != 0 && targetThread != currentThread)
-                attachedTarget = NativeMethods.AttachThreadInput(currentThread, targetThread, true);
-
-            bool managedWindowIsTopmost =
-                (NativeMethods.GetWindowLong(handle, NativeMethods.GWL_EXSTYLE) &
-                 (int)NativeMethods.WS_EX_TOPMOST) != 0;
-
-            NativeMethods.SetWindowPos(
-                windWindowHandle,
-                managedWindowIsTopmost ? NativeMethods.HWND_NOTOPMOST : handle,
-                0,
-                0,
-                0,
-                0,
-                NativeMethods.SWP_NOMOVE |
-                NativeMethods.SWP_NOSIZE |
-                NativeMethods.SWP_NOACTIVATE);
+            return;
         }
-        finally
-        {
-            if (attachedTarget)
-                NativeMethods.AttachThreadInput(currentThread, targetThread, false);
-        }
+
+        bool managedWindowIsTopmost =
+            (NativeMethods.GetWindowLong(handle, NativeMethods.GWL_EXSTYLE) &
+             (int)NativeMethods.WS_EX_TOPMOST) != 0;
+
+        NativeMethods.SetWindowPos(
+            windWindowHandle,
+            managedWindowIsTopmost ? NativeMethods.HWND_NOTOPMOST : handle,
+            0,
+            0,
+            0,
+            0,
+            NativeMethods.SWP_NOMOVE |
+            NativeMethods.SWP_NOSIZE |
+            NativeMethods.SWP_NOACTIVATE);
     }
 
     private static List<IntPtr> CaptureVisibleTopmostWindows()
@@ -413,7 +438,8 @@ public class WindowManager
                 0,
                 NativeMethods.SWP_NOMOVE |
                 NativeMethods.SWP_NOSIZE |
-                NativeMethods.SWP_NOACTIVATE);
+                NativeMethods.SWP_NOACTIVATE |
+                NativeMethods.SWP_ASYNCWINDOWPOS);
         }
     }
 
@@ -474,9 +500,35 @@ public class WindowManager
             return;
         }
 
-        // 非アクティブタブのウィンドウを最小化する。アニメーションなしで実行。
+        // 非アクティブタブのウィンドウを最小化する。
         if (!NativeMethods.IsIconic(handle))
-            ShowWindowNoAnimation(handle, NativeMethods.SW_MINIMIZE);
+            ShowWindowNoAnimation(handle, ChooseMinimizeCommand(handle));
+    }
+
+    /// <summary>
+    /// 最小化の命令を選ぶ。
+    /// <list type="bullet">
+    /// <item>SW_MINIMIZE は「最小化して Z 順で次のウィンドウをアクティブにする」。対象がまだ
+    /// アクティブだと思っている間に処理されると (応答の遅いアプリ・ハング明け)、前景が
+    /// 無関係なウィンドウ (裏にあるブラウザ等) へ飛ぶ。</item>
+    /// <item>SW_SHOWMINNOACTIVE はアクティブ状態に触れない。ただし対象が前景のまま最小化すると、
+    /// 見えないウィンドウが前景に残る。</item>
+    /// </list>
+    /// 呼び出し側は先に新しいタブへ前景を渡してから最小化する。それでも対象 (かそのダイアログ) が
+    /// 前景のままのときだけ SW_MINIMIZE で手放させ、通常は SW_SHOWMINNOACTIVE を使う。
+    /// </summary>
+    private static int ChooseMinimizeCommand(IntPtr handle)
+    {
+        if (NativeMethods.IsHungAppWindow(handle))
+            return NativeMethods.SW_SHOWMINNOACTIVE;
+
+        var foreground = NativeMethods.GetForegroundWindow();
+        bool isForeground =
+            foreground != IntPtr.Zero &&
+            (foreground == handle ||
+             NativeMethods.GetAncestor(foreground, NativeMethods.GA_ROOTOWNER) == handle);
+
+        return isForeground ? NativeMethods.SW_MINIMIZE : NativeMethods.SW_SHOWMINNOACTIVE;
     }
 
     public void MinimizeAllManagedWindowsExcept(IntPtr handleToKeep)
@@ -498,13 +550,20 @@ public class WindowManager
         }
     }
 
+    /// <summary>
+    /// 管理ウィンドウの表示状態を変える。アニメーションは管理開始時に無効化済み。
+    /// ShowWindow は相手スレッドの処理完了を待つため、ハング中のアプリがあると Windowz の
+    /// UI スレッドまで止まる。必ず非同期で依頼する。
+    /// </summary>
     private static void ShowWindowNoAnimation(IntPtr handle, int nCmdShow)
     {
-        int one = 1;
-        NativeMethods.DwmSetWindowAttribute(handle, NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref one, sizeof(int));
-        NativeMethods.ShowWindow(handle, nCmdShow);
-        int zero = 0;
-        NativeMethods.DwmSetWindowAttribute(handle, NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref zero, sizeof(int));
+        NativeMethods.ShowWindowAsync(handle, nCmdShow);
+    }
+
+    private static void SetTransitionsDisabled(IntPtr handle, bool disabled)
+    {
+        int value = disabled ? 1 : 0;
+        NativeMethods.DwmSetWindowAttribute(handle, NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref value, sizeof(int));
     }
 
     private static bool IsHiddenFromTaskbar(IntPtr handle)
@@ -587,6 +646,8 @@ public class WindowManager
 
         if (!NativeMethods.IsWindow(handle))
             return;
+
+        SetTransitionsDisabled(handle, disabled: false);
 
         // 非アクティブなタブのウィンドウは最小化（タスクバー非表示なら SW_HIDE）されている。
         // 位置の復元が Explorer 等でも確実に効くよう、いったん通常状態に戻してから復元する。
@@ -708,6 +769,12 @@ public class WindowManager
         NativeMethods.SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0,
             NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
             NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+    }
+
+    /// <summary>次の配置要求を重複抑止キャッシュに関係なく必ず送らせる。</summary>
+    public void InvalidatePositionCache(IntPtr handle)
+    {
+        _lastAsyncPos.Remove(handle);
     }
 
     public void ForgetManagedWindow(IntPtr handle)

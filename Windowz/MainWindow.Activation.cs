@@ -6,28 +6,42 @@ namespace WindowzTabManager;
 
 /// <summary>
 /// Windowz と管理対象ウィンドウを一つの論理ウィンドウとしてアクティブ化する処理。
-/// Activated と WinEvent の要求をここで調停し、古い遅延処理がフォーカスを奪うのを防ぐ。
+/// <para>
+/// 設計: 前景の「イベント」を解釈しない。前景が変わった可能性のある合図
+/// (EVENT_SYSTEM_FOREGROUND / EVENT_SYSTEM_MINIMIZEEND / WM_ACTIVATE / Activated / 定期確認)
+/// はすべて <see cref="RequestForegroundReconcile"/> に集め、処理時点の
+/// <b>現在の前景ウィンドウ</b>だけを見て、あるべき状態へ寄せる (<see cref="ReconcileForeground"/>)。
+/// </para>
+/// <para>
+/// 以前はイベントの発生時刻と到着時刻の差・タスクバークリックからの経過時間などの時間窓で
+/// 「古いイベントか」「奪い返しか」を推測していた。推測が外れるとタブが切り替わらない・
+/// 前景を奪い合うといった不安定さになり、しかも最小化から復元されたウィンドウでは
+/// EVENT_SYSTEM_FOREGROUND 自体が届かないことがある。現在の状態を見る方式なら、合図を
+/// 取りこぼしても次の定期確認で回復し、同じ状態に何度適用しても結果は変わらない。
+/// </para>
 /// </summary>
 public partial class MainWindow
 {
-    // 長時間未使用だったプロセスは、ウィンドウスレッドが操作可能になるまで
-    // 数百 ms 以上かかることがある。ユーザー操作から始まった同じ generation の間だけ、
-    // 段階的に間隔を延ばして再試行する。
-    private static readonly int[] ManagedPromotionRetryDelaysMs = [100, 250, 500, 1000];
+    // 前景が変わったのに合図が来なかった場合の保険。GetForegroundWindow は軽いので、
+    // 前回処理した前景と変わったときだけ調停する。
+    private const int ForegroundWatchIntervalMs = 150;
 
-    private DispatcherOperation? _pendingManagedPromotion;
-    private DispatcherTimer? _managedPromotionRetryTimer;
-    private long _managedPromotionGeneration;
-    private int _managedPromotionRetryCount;
-    private IntPtr _managedPromotionTarget;
-    private string _managedPromotionReason = string.Empty;
+    // Windowz が前景になったのに managed ウィンドウへ前景を渡せなかったとき
+    // (相手スレッドが応答していない等) の再試行回数。間隔は ForegroundWatchIntervalMs。
+    private const int MaxForegroundHandoffAttempts = 6;
+
+    private DispatcherTimer? _foregroundWatchTimer;
+    private bool _foregroundReconcilePending;
+    private IntPtr _lastReconciledForeground;
+    private int _foregroundHandoffAttempts;
+    // 前景が変わっていなくても次の定期確認で調停し直させる (やり直し・状態の見直し用)
+    private bool _foregroundRecheckRequested;
 
     // WindowState の StateChanged は Activated より後に届く場合があるため、管理対象の
     // タスクバー操作で復元を開始する時点で先に記録する。
     // WPF は 1 回の復元で Activated を複数回発火するため、ワンショットのフラグではなく
     // 時間窓 (ForegroundActivationPolicy.RestoreGraceMs) で判定する。
     private long _restoredFromMinimizeTick;
-    private long _lastWindowzForegroundFallbackTick;
     private long _lastTaskbarClickTick;
 
     // タスクバーをクリックした瞬間にアクティブだったアプリ。
@@ -43,18 +57,7 @@ public partial class MainWindow
 
     private void MainWindow_Activated(object? sender, EventArgs e)
     {
-        ActivationLog.Write("Activated",
-            $"state={WindowState} active={IsActive} " +
-            $"justRestored={ForegroundActivationPolicy.IsWithinRestoreGrace(Environment.TickCount64, _restoredFromMinimizeTick)} " +
-            $"contentTab={_viewModel.IsContentTabActive} webTab={_viewModel.IsWebTabActive} " +
-            $"lastNonTaskbarFg={ActivationLog.Describe(_lastNonTaskbarForegroundWindow)}");
-
-        // WPF は最小化中にも Activated を通知することがある。この段階でレイアウトや
-        // 前面化を行うと、最小化した管理対象を即座に復元してしまう。
-        if (WindowState == WindowState.Minimized)
-            return;
-
-        if (_viewModel.IsCommandPaletteOpen)
+        if (_viewModel.IsCommandPaletteOpen && WindowState != WindowState.Minimized)
         {
             Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
             {
@@ -63,28 +66,304 @@ public partial class MainWindow
             return;
         }
 
-        if (_viewModel.IsWindowPickerOpen)
-            return;
-
-        if (TryMinimizeWindowzFromTaskbarActivation())
-            return;
-
-        if (_viewModel.IsContentTabActive || _viewModel.IsWebTabActive)
-        {
-            UpdateManagedWindowLayout(activate: false);
-            return;
-        }
-
-        RequestManagedWindowPromotion(
-            "Activated",
-            DispatcherPriority.Background,
-            requireWindowzActive: true);
+        RequestForegroundReconcile("Activated");
     }
 
     private void MainWindow_Deactivated(object? sender, EventArgs e)
     {
         _activeManagedWindowHandle = IntPtr.Zero;
     }
+
+    // ─────────────────────────── 調停 ───────────────────────────
+
+    private void StartForegroundWatch()
+    {
+        if (_foregroundWatchTimer != null)
+            return;
+
+        _foregroundWatchTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(ForegroundWatchIntervalMs)
+        };
+        _foregroundWatchTimer.Tick += (_, _) =>
+        {
+            if (_foregroundRecheckRequested ||
+                NativeMethods.GetForegroundWindow() != _lastReconciledForeground)
+            {
+                RequestForegroundReconcile("watch");
+            }
+        };
+        _foregroundWatchTimer.Start();
+    }
+
+    private void StopForegroundWatch()
+    {
+        _foregroundWatchTimer?.Stop();
+        _foregroundWatchTimer = null;
+    }
+
+    /// <summary>
+    /// 前景が変わった可能性があるときに呼ぶ。何度呼んでもよい (1 回の調停にまとめる)。
+    /// </summary>
+    private void RequestForegroundReconcile(string reason)
+    {
+        if (_foregroundReconcilePending || _isCleanupCompleted)
+            return;
+
+        _foregroundReconcilePending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            _foregroundReconcilePending = false;
+            ReconcileForeground(reason);
+        });
+    }
+
+    /// <summary>以前の API 名。抑止の解除後などに状態を見直させる。</summary>
+    private void ScheduleForegroundWindowRecheck() => RequestForegroundReconcile("recheck");
+
+    /// <summary>
+    /// 現在の前景ウィンドウに合わせて Windowz と managed ウィンドウの状態を揃える。
+    /// <list type="bullet">
+    /// <item>前景が表示中タブのアプリ (かそのダイアログ): Windowz を最小化から戻し、そのすぐ下に置く。前景は動かさない。</item>
+    /// <item>前景が非表示タブのアプリ (タスクバー・Alt+Tab・アプリ自身の前面化): そのタブへ切り替える。</item>
+    /// <item>前景が Windowz 本体: 表示中タブのアプリ (ダイアログがあればダイアログ) へ前景を渡す。</item>
+    /// <item>それ以外: 何もしない。</item>
+    /// </list>
+    /// </summary>
+    private void ReconcileForeground(string reason)
+    {
+        if (_isCleanupCompleted || _mainWindowHandle == IntPtr.Zero)
+            return;
+
+        var foreground = NativeMethods.GetForegroundWindow();
+        if (foreground == IntPtr.Zero)
+            return;
+
+        // タスクバーはクリックの瞬間だけ前景になる。直後に本来の前景が来るので待つ。
+        if (IsTaskbarClassName(NativeMethods.GetWindowClassName(foreground)))
+            return;
+
+        if (_suppressManagedWindowPromotion)
+        {
+            // Windowz のボタン操作 (メニュー・追加・最小化など) 中に Windowz が前景になった分は
+            // 「処理済み」とする。操作後に前景を managed ウィンドウへ渡すと、開いたメニューが閉じる。
+            _lastReconciledForeground = foreground;
+            return;
+        }
+
+        if (IsForegroundReconcileSuppressed(foreground))
+        {
+            // _lastReconciledForeground を更新しないので、抑止が解けたら定期確認が拾う
+            return;
+        }
+
+        bool changed = foreground != _lastReconciledForeground;
+        bool recheck = _foregroundRecheckRequested;
+        _foregroundRecheckRequested = false;
+        _lastReconciledForeground = foreground;
+        if (changed)
+            _foregroundHandoffAttempts = 0;
+
+        if (foreground == _mainWindowHandle)
+        {
+            ReconcileWindowzForeground(changed || recheck, reason);
+            return;
+        }
+
+        if (!changed && !recheck)
+            return;
+
+        var tab = FindExternallyManagedTabForForegroundWindow(foreground);
+        if (tab == null)
+            return;
+
+        ActivationLog.Write("Reconcile",
+            $"({reason}) fg={ActivationLog.Describe(foreground)} tab={tab.DisplayTitle} " +
+            $"isActiveTab={(tab == _tabManager.ActiveTab)} windState={WindowState}");
+
+        // ピン留め中: ピン留めタブのウィンドウが前景になっても ActiveTab を変更しない。
+        // アクティブスロットのアプリが最小化された際に OS がピン留めウィンドウへ
+        // フォーカスを移すことがあり、そのまま ActiveTab を上書きすると
+        // web/content タブ選択が失われる。
+        bool isPinnedTab = _tabManager.PinnedHalf?.PinnedTab == tab;
+
+        if (!isPinnedTab && tab != _tabManager.ActiveTab)
+        {
+            // 非表示タブのアプリ (またはそのダイアログ) が前景になった = ユーザーがタスクバー等で
+            // そのアプリを選んだ。タブを切り替える。切替時のレイアウトは前景を取り直そうとするが、
+            // 前景はすでにそのアプリ側にあるので動かない。
+            _tabManager.ActiveTab = tab;
+        }
+
+        RestoreWindowzForManagedForeground();
+
+        if (WindowState != WindowState.Minimized && tab == _tabManager.ActiveTab)
+        {
+            KeepWindowzDirectlyBehindActiveWindow();
+            ForwardForegroundFromDisabledOwner(foreground);
+        }
+    }
+
+    /// <summary>
+    /// モーダルダイアログ表示中に無効化された本体が前景になったら、ダイアログへ前景を移す
+    /// (Windows が無効なウィンドウをクリックされたときと同じ振る舞い)。
+    /// 本体を最小化から戻した直後など、ダイアログの再表示より先に本体が前景になることがある。
+    /// </summary>
+    private void ForwardForegroundFromDisabledOwner(IntPtr foreground)
+    {
+        if (NativeMethods.IsWindowEnabled(foreground))
+            return;
+
+        var target = NativeMethods.GetManagedActivationTarget(foreground);
+        ActivationLog.Write("Reconcile",
+            $"foreground {ActivationLog.Describe(foreground)} is disabled; activation target " +
+            $"{ActivationLog.Describe(target)} visible={NativeMethods.IsWindowVisible(target)}");
+        if (target == foreground || !NativeMethods.IsWindowEnabled(target))
+            return;
+
+        if (!NativeMethods.IsWindowVisible(target))
+        {
+            // ダイアログの再表示を待ってからもう一度見る
+            _foregroundRecheckRequested = true;
+            return;
+        }
+
+        bool ok = NativeMethods.ForceForegroundWindow(target);
+        ActivationLog.Write("Reconcile",
+            $"forward foreground from disabled owner to {ActivationLog.Describe(target)} ok={ok}");
+    }
+
+    private bool IsForegroundReconcileSuppressed(IntPtr foreground)
+    {
+        if (_suppressManagedWindowPromotion || _isDragging || _isDraggingTab)
+            return true;
+
+        // Windowz 上でマウスボタンを押している間 (タブのドラッグ開始・ボタン操作の途中) は
+        // 前景を managed ウィンドウへ渡さない。渡すとマウスキャプチャが外れてドラッグが壊れる。
+        // 離したあと定期確認が拾う。
+        return foreground == _mainWindowHandle &&
+               (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+    }
+
+    private void ReconcileWindowzForeground(bool changed, string reason)
+    {
+        // WPF は最小化中にも Activated を通知することがある。この段階でレイアウトや
+        // 前面化を行うと、最小化した管理対象を即座に復元してしまう。
+        if (WindowState == WindowState.Minimized ||
+            _viewModel.IsCommandPaletteOpen ||
+            _viewModel.IsWindowPickerOpen)
+        {
+            return;
+        }
+
+        if (!changed && _foregroundHandoffAttempts == 0)
+            return;
+
+        if (changed)
+        {
+            ActivationLog.Write("Reconcile", $"({reason}) Windowz is foreground");
+
+            if (TryMinimizeWindowzFromTaskbarActivation())
+                return;
+        }
+
+        if (_viewModel.IsContentTabActive || _viewModel.IsWebTabActive)
+        {
+            if (changed)
+                UpdateManagedWindowLayout(activate: false);
+            return;
+        }
+
+        if (GetCurrentActiveManagedWindowHandle() == IntPtr.Zero)
+            return;
+
+        // 表示待ちのタブ切替があれば、表示完了時にそちらが前景を渡す
+        if (_switchCompletionTimer?.IsEnabled == true)
+            return;
+
+        UpdateManagedWindowLayout(activate: true);
+
+        if (NativeMethods.GetForegroundWindow() == _mainWindowHandle &&
+            _switchCompletionTimer?.IsEnabled != true)
+        {
+            // 渡せなかった (相手が応答しない等)。定期確認で数回だけやり直す。
+            if (++_foregroundHandoffAttempts <= MaxForegroundHandoffAttempts)
+            {
+                ActivationLog.Write("Reconcile",
+                    $"handoff failed, retry {_foregroundHandoffAttempts}/{MaxForegroundHandoffAttempts}");
+                _foregroundRecheckRequested = true;
+            }
+            else
+            {
+                _foregroundHandoffAttempts = 0;
+            }
+        }
+        else
+        {
+            _foregroundHandoffAttempts = 0;
+        }
+    }
+
+    /// <summary>
+    /// 表示中タブのアプリ (かそのダイアログ) が前景のとき、Windowz をそのすぐ下へ置く。
+    /// 前景は動かさないので、ダイアログやアプリのフォーカスを乱さない。
+    /// </summary>
+    private void KeepWindowzDirectlyBehindActiveWindow()
+    {
+        if (_viewModel.IsWindowPickerOpen || _viewModel.IsCommandPaletteOpen)
+            return;
+
+        var mode = ResolveManagedWindowLayoutTarget().Mode;
+        if (mode is ManagedWindowLayoutMode.Tile or ManagedWindowLayoutMode.PinnedHalf)
+        {
+            // 複数ウィンドウの重なり順はレイアウト側がまとめて揃える
+            UpdateManagedWindowLayout(activate: false);
+            return;
+        }
+
+        var handle = GetCurrentActiveManagedWindowHandle();
+        if (handle == IntPtr.Zero ||
+            NativeMethods.GetWindow(handle, NativeMethods.GW_HWNDNEXT) == _mainWindowHandle)
+        {
+            return;
+        }
+
+        Services.WindowManager.PlaceWindowzBehindManagedWindow(handle, _mainWindowHandle);
+    }
+
+    /// <summary>
+    /// managed ウィンドウが前景になったときに、最小化中の Windowz を戻す。
+    /// WPF の WindowState 変更は Windowz をアクティブにして前景を奪うので、
+    /// アクティブ化しない SW_SHOWNOACTIVATE で戻す (WPF は WM_SIZE で状態を追従する)。
+    /// </summary>
+    private void RestoreWindowzForManagedForeground()
+    {
+        if (WindowState != WindowState.Minimized)
+            return;
+
+        // StateChanged より先に Activated が発生しても、タスクバー再クリックの最小化と
+        // 誤判定しないよう復元時刻を先に記録する。
+        _restoredFromMinimizeTick = Environment.TickCount64;
+        _activeManagedWindowHandle = IntPtr.Zero;
+
+        // SW_SHOWNOACTIVATE は最大化していた Windowz を通常サイズで戻してしまう。
+        // 最大化に戻るべきときは WPF に任せる (一瞬 Windowz が前景になるが、調停が managed へ戻す)。
+        const int WPF_RESTORETOMAXIMIZED = 0x0002;
+        var placement = new NativeMethods.WINDOWPLACEMENT
+        {
+            length = Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>()
+        };
+        if (NativeMethods.GetWindowPlacement(_mainWindowHandle, ref placement) &&
+            (placement.flags & WPF_RESTORETOMAXIMIZED) != 0)
+        {
+            WindowState = WindowState.Maximized;
+            return;
+        }
+
+        NativeMethods.ShowWindow(_mainWindowHandle, NativeMethods.SW_SHOWNOACTIVATE);
+    }
+
+    // ─────────────────────────── タスクバー ───────────────────────────
 
     private void SetupTaskbarActivationHook()
     {
@@ -126,236 +405,19 @@ public partial class MainWindow
                 // シェルがクリックを処理する前なので、ここでの値がクリック直前の
                 // アクティブアプリ (タスクバー系は除外済み)。
                 _taskbarClickPreviousForeground = _lastNonTaskbarForegroundWindow;
-            }
 
-            Dispatcher.BeginInvoke(
-                DispatcherPriority.Background,
-                () => HandleTaskbarClickAfterShellAsync(point));
+                // タスクバーのクリックでは Z 順だけが変わり、前景の合図が来ないことがある。
+                // シェルの処理後に一度状態を見直す。
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, async () =>
+                {
+                    await Task.Delay(100);
+                    _foregroundRecheckRequested = true;
+                    RequestForegroundReconcile("taskbar click");
+                });
+            }
         }
 
         return NativeMethods.CallNextHookEx(_taskbarMouseHook, nCode, wParam, lParam);
-    }
-
-    private async void HandleTaskbarClickAfterShellAsync(NativeMethods.POINT point)
-    {
-        await Task.Delay(100);
-
-        if (IsTaskbarWindowAtScreenPoint(point.X, point.Y))
-            HandleWindowzForegroundEvent();
-    }
-
-    /// <summary>
-    /// WinEvent では Windowz が前景化しても WPF Activated が発火しない場合のフォールバック。
-    /// 既に Activated 側で管理対象を前景化できていれば、その WinEvent は stale 判定で除外される。
-    /// </summary>
-    private void HandleWindowzForegroundEvent()
-    {
-        HandleWindowzForegroundEvent(allowForegroundOnActiveManagedWindow: false);
-    }
-
-    private void HandleWindowzForegroundEvent(bool allowForegroundOnActiveManagedWindow)
-    {
-        var foreground = NativeMethods.GetForegroundWindow();
-        bool foregroundMovedToActiveManagedWindow =
-            allowForegroundOnActiveManagedWindow &&
-            IsInSameWindowGroup(foreground, GetCurrentActiveManagedWindowHandle());
-
-        if ((foreground != _mainWindowHandle && !foregroundMovedToActiveManagedWindow) ||
-            WindowState == WindowState.Minimized ||
-            _viewModel.IsCommandPaletteOpen ||
-            _viewModel.IsWindowPickerOpen)
-        {
-            return;
-        }
-
-        long now = Environment.TickCount64;
-        if (now - _lastWindowzForegroundFallbackTick < 100)
-            return;
-        _lastWindowzForegroundFallbackTick = now;
-
-        ActivationLog.Write("Activated", "handling WinEvent fallback");
-
-        if (TryMinimizeWindowzFromTaskbarActivation())
-            return;
-
-        if (_viewModel.IsContentTabActive || _viewModel.IsWebTabActive)
-        {
-            UpdateManagedWindowLayout(activate: false);
-            return;
-        }
-
-        RequestManagedWindowPromotion("WindowzForegroundEvent", DispatcherPriority.ApplicationIdle);
-    }
-
-    private void RequestManagedWindowPromotion(
-        string reason,
-        DispatcherPriority priority,
-        bool requireWindowzActive = false)
-    {
-        var target = GetCurrentActiveManagedWindowHandle();
-        if (target == IntPtr.Zero || !CanPromoteManagedWindowToForeground())
-            return;
-
-        // 別の managed タブのウィンドウが前景を取っているなら、ユーザーがタスクバー等で
-        // そのアプリを選んだ直後。旧タブを前景へ引き戻さず、そちらの選択を処理させる。
-        if (IsOtherManagedWindowInForeground(target))
-        {
-            ActivationLog.Write("Promote", $"skip ({reason}): other managed window is foreground");
-            CancelManagedWindowPromotion();
-            ScheduleForegroundWindowRecheck();
-            return;
-        }
-
-        CancelManagedWindowPromotion();
-
-        long generation = _managedPromotionGeneration;
-        _managedPromotionTarget = target;
-        _managedPromotionReason = reason;
-        _pendingManagedPromotion = Dispatcher.BeginInvoke(priority, () =>
-        {
-            _pendingManagedPromotion = null;
-            if (generation != _managedPromotionGeneration ||
-                (requireWindowzActive && !IsActive))
-            {
-                return;
-            }
-
-            PromoteManagedWindowToForeground(generation);
-        });
-    }
-
-    private bool CanPromoteManagedWindowToForeground()
-    {
-        return WindowState != WindowState.Minimized &&
-               !_suppressManagedWindowPromotion &&
-               !_isDragging &&
-               !_viewModel.IsWindowPickerOpen &&
-               !_viewModel.IsCommandPaletteOpen &&
-               !_viewModel.IsContentTabActive &&
-               !_viewModel.IsWebTabActive;
-    }
-
-    private void PromoteManagedWindowToForeground(long generation)
-    {
-        if (generation != _managedPromotionGeneration ||
-            !CanPromoteManagedWindowToForeground() ||
-            _managedPromotionTarget != GetCurrentActiveManagedWindowHandle() ||
-            (_managedPromotionRetryCount == 0 && !CanContinueManagedWindowPromotion()))
-        {
-            CancelManagedWindowPromotion();
-            return;
-        }
-
-        // リトライ中は CanContinueManagedWindowPromotion を評価しない (対象アプリが
-        // 応答するまで前景が定まらないため)。ただし別の managed タブのウィンドウが
-        // 前景を取った場合はユーザーの明示的な切り替えなので、リトライ中でも中止する。
-        if (IsOtherManagedWindowInForeground(_managedPromotionTarget))
-        {
-            ActivationLog.Write("Promote",
-                $"abort ({_managedPromotionReason}) generation={generation} " +
-                $"retry={_managedPromotionRetryCount}: other managed window is foreground");
-            CancelManagedWindowPromotion();
-            ScheduleForegroundWindowRecheck();
-            return;
-        }
-
-        ActivationLog.Write("Promote",
-            $"begin ({_managedPromotionReason}) generation={generation} " +
-            $"retry={_managedPromotionRetryCount} target={ActivationLog.Describe(_managedPromotionTarget)}");
-
-        UpdateManagedWindowLayout(activate: true);
-        VerifyManagedWindowForegroundOrRetry(generation);
-    }
-
-    /// <summary>
-    /// 昇格対象とは別の managed タブのウィンドウが前景を取っているかを判定する。
-    /// タスクバーやタスクスイッチャーで別の管理アプリが選ばれた状態を表す。
-    /// </summary>
-    private bool IsOtherManagedWindowInForeground(IntPtr promotionTarget)
-    {
-        var foreground = NativeMethods.GetForegroundWindow();
-        if (foreground == IntPtr.Zero)
-            return false;
-
-        var foregroundTab = FindExternallyManagedTabForForegroundWindow(foreground);
-
-        return ForegroundActivationPolicy.ShouldAbortPromotion(
-            foreground == _mainWindowHandle,
-            IsInSameWindowGroup(foreground, promotionTarget),
-            // タイル・ピン留めで同時表示中のウィンドウ間の前景移動は切り替えではない
-            foregroundTab != null && !_tabManager.IsCoVisibleWithActiveTab(foregroundTab));
-    }
-
-    private bool CanContinueManagedWindowPromotion()
-    {
-        var foreground = NativeMethods.GetForegroundWindow();
-        if (foreground == IntPtr.Zero || foreground == _mainWindowHandle)
-            return true;
-
-        if (IsInSameWindowGroup(foreground, _managedPromotionTarget))
-            return true;
-
-        return IsTaskbarClassName(NativeMethods.GetWindowClassName(foreground));
-    }
-
-    private void VerifyManagedWindowForegroundOrRetry(long generation)
-    {
-        var foreground = NativeMethods.GetForegroundWindow();
-        bool managedIsForeground = IsInSameWindowGroup(foreground, _managedPromotionTarget);
-
-        ActivationLog.Write("Promote",
-            $"verify ({_managedPromotionReason}) generation={generation} " +
-            $"fg={ActivationLog.Describe(foreground)} target={ActivationLog.Describe(_managedPromotionTarget)} " +
-            $"ok={managedIsForeground} retry={_managedPromotionRetryCount}");
-
-        if (managedIsForeground ||
-            _managedPromotionRetryCount >= ManagedPromotionRetryDelaysMs.Length)
-        {
-            CancelManagedWindowPromotion();
-            return;
-        }
-
-        int retryDelayMs = ManagedPromotionRetryDelaysMs[_managedPromotionRetryCount];
-        _managedPromotionRetryCount++;
-        _managedPromotionRetryTimer ??= new DispatcherTimer(DispatcherPriority.Normal, Dispatcher)
-        {
-            Interval = TimeSpan.FromMilliseconds(retryDelayMs)
-        };
-        _managedPromotionRetryTimer.Interval = TimeSpan.FromMilliseconds(retryDelayMs);
-        _managedPromotionRetryTimer.Tick -= ManagedPromotionRetryTimer_Tick;
-        _managedPromotionRetryTimer.Tick += ManagedPromotionRetryTimer_Tick;
-        _managedPromotionRetryTimer.Start();
-    }
-
-    private void ManagedPromotionRetryTimer_Tick(object? sender, EventArgs e)
-    {
-        _managedPromotionRetryTimer?.Stop();
-        PromoteManagedWindowToForeground(_managedPromotionGeneration);
-    }
-
-    private void CancelManagedWindowPromotion()
-    {
-        _managedPromotionGeneration++;
-        _managedPromotionRetryCount = 0;
-        _managedPromotionTarget = IntPtr.Zero;
-        _managedPromotionReason = string.Empty;
-        _managedPromotionRetryTimer?.Stop();
-
-        if (_pendingManagedPromotion?.Status == DispatcherOperationStatus.Pending)
-            _pendingManagedPromotion.Abort();
-        _pendingManagedPromotion = null;
-    }
-
-    private void RestoreWindowzForManagedForeground()
-    {
-        if (WindowState != WindowState.Minimized)
-            return;
-
-        // StateChanged より先に Activated が発生しても、タスクバー再クリックの最小化と
-        // 誤判定しないよう復元時刻を先に記録する。
-        _restoredFromMinimizeTick = Environment.TickCount64;
-        _activeManagedWindowHandle = IntPtr.Zero;
-        WindowState = WindowState.Normal;
     }
 
     private bool TryMinimizeWindowzFromTaskbarActivation()
@@ -391,7 +453,7 @@ public partial class MainWindow
         // 同じクリックを 2 度消費しないよう相関を切る。
         _lastTaskbarClickTick = 0;
         _taskbarClickPreviousForeground = IntPtr.Zero;
-        CancelManagedWindowPromotion();
+        CancelSwitchCompletion();
         Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
         {
             if (WindowState != WindowState.Minimized)

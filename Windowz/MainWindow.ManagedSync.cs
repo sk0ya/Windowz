@@ -34,6 +34,7 @@ public partial class MainWindow
     private const uint EVENT_SYSTEM_MOVESIZESTART_M = 0x000A;
     private const uint EVENT_SYSTEM_MOVESIZEEND_M = 0x000B;
     private const uint EVENT_SYSTEM_MINIMIZESTART_M = 0x0016;
+    private const uint EVENT_SYSTEM_MINIMIZEEND_M = 0x0017;
     private const uint EVENT_OBJECT_LOCATIONCHANGE_M = 0x800B;
     private const uint WINEVENT_OUTOFCONTEXT_M = 0x0000;
     private const int OBJID_WINDOW_M = 0;
@@ -61,6 +62,8 @@ public partial class MainWindow
     // _tileExtraHooks を張ったときのプライマリウィンドウ（構成が変わったかの判定用）
     private IntPtr _tileExtraHooksPrimary;
 
+    private IntPtr _minimizeEndEventHook;
+
     private void SetupForegroundActivationHook()
     {
         if (_foregroundEventHook != IntPtr.Zero)
@@ -75,14 +78,35 @@ public partial class MainWindow
             0,
             0,
             WINEVENT_OUTOFCONTEXT_M);
+
+        // 最小化から復元されて前景になったウィンドウでは EVENT_SYSTEM_FOREGROUND が
+        // 来ないことがある (タスクバーから非表示タブのアプリを選んだとき等)。
+        // MINIMIZEEND は確実に来るので、こちらも調停の合図にする。
+        _minimizeEndEventHook = SetWinEventHook(
+            EVENT_SYSTEM_MINIMIZEEND_M,
+            EVENT_SYSTEM_MINIMIZEEND_M,
+            IntPtr.Zero,
+            _foregroundEventProc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT_M);
+
+        StartForegroundWatch();
     }
 
     private void RemoveForegroundActivationHook()
     {
+        StopForegroundWatch();
+
         if (_foregroundEventHook != IntPtr.Zero)
         {
             UnhookWinEvent(_foregroundEventHook);
             _foregroundEventHook = IntPtr.Zero;
+        }
+        if (_minimizeEndEventHook != IntPtr.Zero)
+        {
+            UnhookWinEvent(_minimizeEndEventHook);
+            _minimizeEndEventHook = IntPtr.Zero;
         }
         _foregroundEventProc = null;
     }
@@ -96,22 +120,25 @@ public partial class MainWindow
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (hwnd == IntPtr.Zero)
+        if (hwnd == IntPtr.Zero || idObject != OBJID_WINDOW_M)
             return;
 
-        UpdateHotkeyForegroundState(hwnd);
-
-        if (hwnd != _mainWindowHandle &&
-            !IsTaskbarClassName(NativeMethods.GetWindowClassName(hwnd)))
+        if (eventType == EVENT_SYSTEM_FOREGROUND_M)
         {
-            // Windowz 自プロセスのウィンドウ（コマンドパレット等）も除外する
-            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid != 0 && pid != (uint)Environment.ProcessId)
-                _lastNonTaskbarForegroundWindow = hwnd;
+            UpdateHotkeyForegroundState(hwnd);
+
+            if (hwnd != _mainWindowHandle &&
+                !IsTaskbarClassName(NativeMethods.GetWindowClassName(hwnd)))
+            {
+                // Windowz 自プロセスのウィンドウ（コマンドパレット等）も除外する
+                NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid != 0 && pid != (uint)Environment.ProcessId)
+                    _lastNonTaskbarForegroundWindow = hwnd;
+            }
         }
 
-        long eventTick = Environment.TickCount64;
-        Dispatcher.BeginInvoke(DispatcherPriority.Normal, () => OnForegroundWindowChanged(hwnd, eventTick));
+        // イベントの hwnd は使わない。調停は処理時点の前景だけを見る。
+        RequestForegroundReconcile(eventType == EVENT_SYSTEM_FOREGROUND_M ? "foreground" : "minimize-end");
     }
 
     /// <summary>
@@ -133,117 +160,6 @@ public partial class MainWindow
             FindExternallyManagedTabForForegroundWindow(foreground) != null;
 
         _hotkeyManager.SetForegroundActive(active);
-    }
-
-    private void OnForegroundWindowChanged(IntPtr hwnd)
-    {
-        OnForegroundWindowChanged(hwnd, Environment.TickCount64);
-    }
-
-    private void OnForegroundWindowChanged(IntPtr hwnd, long eventTick)
-    {
-        if (_suppressManagedWindowPromotion || _isDragging)
-            return;
-
-        var matchingTab = FindExternallyManagedTabForForegroundWindow(hwnd);
-
-        // OUTOFCONTEXT の WinEvent は Dispatcher に届くまでに古くなることがある。
-        // 古いイベントで最小化中の Windowz を復元すると、タスクバー操作が反転する。
-        // ただし managed タブのウィンドウについては、Windowz 自身の昇格処理が
-        // 前景を奪い返しただけの場合があり、そこで破棄すると「非表示タブのアプリを
-        // タスクバーからクリックしても切り替わらない」不具合になる。
-        var currentForeground = NativeMethods.GetForegroundWindow();
-        bool foregroundMatchesEvent =
-            currentForeground == hwnd || IsInSameWindowGroup(currentForeground, hwnd);
-
-        if (!ForegroundActivationPolicy.ShouldProcessForegroundEvent(
-                foregroundMatchesEvent,
-                matchingTab != null,
-                hwnd == _mainWindowHandle,
-                ForegroundActivationPolicy.FollowsRecentTaskbarClick(
-                    eventTick,
-                    _lastTaskbarClickTick),
-                currentForeground == _mainWindowHandle,
-                IsInSameWindowGroup(currentForeground, GetCurrentActiveManagedWindowHandle()),
-                Environment.TickCount64 - eventTick))
-        {
-            ActivationLog.Write("ForegroundChg",
-                $"skip stale event={ActivationLog.Describe(hwnd)} current={ActivationLog.Describe(currentForeground)}");
-            return;
-        }
-
-        if (!foregroundMatchesEvent)
-        {
-            ActivationLog.Write("ForegroundChg",
-                $"revive event={ActivationLog.Describe(hwnd)} current={ActivationLog.Describe(currentForeground)} " +
-                $"ageMs={Environment.TickCount64 - eventTick}");
-        }
-
-        if (hwnd == _mainWindowHandle)
-        {
-            HandleWindowzForegroundEvent(allowForegroundOnActiveManagedWindow: !foregroundMatchesEvent);
-            return;
-        }
-
-        if (matchingTab == null)
-            return;
-
-        ActivationLog.Write("ForegroundChg",
-            $"fg={ActivationLog.Describe(hwnd)} matchedTab={matchingTab.DisplayTitle} " +
-            $"isActiveTab={(matchingTab == _tabManager.ActiveTab)} windState={WindowState}");
-
-        // ピン留め中: ピン留めタブのウィンドウがフォアグラウンドになっても
-        // ActiveTab を変更しない。アクティブスロット(右/左半面)のアプリが
-        // 最小化された際に OS がピン留めウィンドウへフォーカスを移すことがあり、
-        // そのまま ActiveTab を上書きすると web/content タブ選択が失われる。
-        if (_tabManager.PinnedHalf?.PinnedTab == matchingTab)
-            return;
-
-        bool isSameTab = matchingTab == _tabManager.ActiveTab;
-
-        // フォアグラウンドになったのが managed window 本体ではなく、同プロセスの
-        // ダイアログ・ポップアップかを判定する。ダイアログの場合は tab 切替も
-        // activate も行わない。
-        // タスクバー復帰や Alt+Tab では追跡している managed HWND ではなくその
-        // root/owner 側が前景化されることがあり、これはダイアログではなく本体の
-        // アクティブ化として扱う（ダイアログは owner から所有される側なので
-        // IsRootOwnerOfManagedTabWindow には一致しない）。
-        bool foregroundIsManagedWindow =
-            FindExternallyManagedTabByHandle(hwnd) != null ||
-            IsRootOwnerOfManagedTabWindow(hwnd, matchingTab);
-
-        if (!isSameTab)
-        {
-            // ダイアログがフォアグラウンドになっても ActiveTab を切り替えない。
-            // そうしないと ViewModel_PropertyChanged → UpdateManagedWindowLayout(activate:true)
-            // でダイアログが managed window の裏に隠れてしまう。
-            if (foregroundIsManagedWindow)
-                _tabManager.ActiveTab = matchingTab;
-        }
-
-        RestoreWindowzForManagedForeground();
-
-        if (!isSameTab)
-            return;
-
-        // フォアグラウンドになったのが managed window 本体ではなく、
-        // 同プロセスのダイアログ・ポップアップの場合は activate をスキップする。
-        // そうしないと SetWindowPos(HWND_TOP) でダイアログが managed window の裏に隠れ、
-        // ForceForegroundWindow でフォーカスも奪われてボタン操作ができなくなる。
-        if (!foregroundIsManagedWindow)
-        {
-            CancelManagedWindowPromotion();
-            // _activeManagedWindowHandle を復元して次の位置更新で bringToFront=true
-            // にならないよう防ぐ（MainWindow_Deactivated が IntPtr.Zero にリセット済み）
-            if (_tabManager.TryGetExternallyManagedWindowHandle(matchingTab, out var mh) && mh != IntPtr.Zero)
-                _activeManagedWindowHandle = mh;
-            return;
-        }
-
-        // Same-tab foreground events include taskbar restores. Re-assert
-        // activation after Windowz itself is restored because that restore
-        // can otherwise steal foreground from the managed app.
-        RequestManagedWindowPromotion("ForegroundChanged", DispatcherPriority.ApplicationIdle);
     }
 
     private Models.TabItem? FindExternallyManagedTabByHandle(IntPtr hwnd)
@@ -305,21 +221,6 @@ public partial class MainWindow
         }
 
         return null;
-    }
-
-    private void ScheduleForegroundWindowRecheck()
-    {
-        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
-        {
-            if (_suppressManagedWindowPromotion || _isDragging)
-                return;
-
-            var foregroundWindow = NativeMethods.GetForegroundWindow();
-            if (foregroundWindow == IntPtr.Zero || foregroundWindow == _mainWindowHandle)
-                return;
-
-            OnForegroundWindowChanged(foregroundWindow);
-        });
     }
 
     private void EnsureManagedWindowSyncHooks(IntPtr handle)
@@ -673,7 +574,7 @@ public partial class MainWindow
         if (hwnd == IntPtr.Zero)
             return;
 
-        RunManagedWindowSync(() => NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE), ignoreDurationMs);
+        RunManagedWindowSync(() => NativeMethods.ShowWindowAsync(hwnd, NativeMethods.SW_RESTORE), ignoreDurationMs);
     }
 
     private void RunManagedWindowSync(Action action, int ignoreDurationMs = 0)

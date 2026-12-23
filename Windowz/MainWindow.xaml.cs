@@ -65,6 +65,11 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
+        // データフォルダを分けた別インスタンス (E2E テスト等) は、タスクバーや Alt+Tab で
+        // 常用中の Windowz と見分けられるようにタイトルに印を付ける。
+        if (AppPaths.IsIsolatedInstance)
+            Title = $"{Title} [{System.IO.Path.GetFileName(AppPaths.DataDirectory)}]";
+
         _viewModel = App.GetService<MainViewModel>();
         _hotkeyManager = App.GetService<HotkeyManager>();
         _tabManager = App.GetService<TabManager>();
@@ -340,7 +345,7 @@ public partial class MainWindow : Window
         _isCleanupCompleted = true;
         _isWaitingForCloseTargets = false;
 
-        CancelManagedWindowPromotion();
+        CancelSwitchCompletion();
         RemoveTaskbarActivationHook();
         RemoveExternalDragHooks();
         RemoveForegroundActivationHook();
@@ -434,7 +439,7 @@ public partial class MainWindow : Window
     private void Window_StateChanged(object sender, EventArgs e)
     {
         if (WindowState == WindowState.Minimized)
-            CancelManagedWindowPromotion();
+            CancelSwitchCompletion();
 
         if (WindowState == WindowState.Minimized && _viewModel.IsCommandPaletteOpen)
         {
