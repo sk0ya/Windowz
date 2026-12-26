@@ -137,6 +137,17 @@ public partial class MainWindow
             }
         }
 
+        // ユーザーが選び直した (前景が別のウィンドウへ動いた・復元した)。最小化直後の扱いを打ち切る
+        if (eventType == EVENT_SYSTEM_MINIMIZEEND_M)
+        {
+            _groupMinimizeUntilTick = 0;
+            _groupMinimizeHandoffWindow = IntPtr.Zero;
+        }
+        else if (hwnd != _groupMinimizeHandoffWindow && Environment.TickCount64 >= _groupMinimizeUntilTick)
+        {
+            _groupMinimizeHandoffWindow = IntPtr.Zero;
+        }
+
         // イベントの hwnd は使わない。調停は処理時点の前景だけを見る。
         RequestForegroundReconcile(eventType == EVENT_SYSTEM_FOREGROUND_M ? "foreground" : "minimize-end");
     }

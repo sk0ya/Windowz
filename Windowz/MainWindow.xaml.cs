@@ -439,7 +439,11 @@ public partial class MainWindow : Window
     private void Window_StateChanged(object sender, EventArgs e)
     {
         if (WindowState == WindowState.Minimized)
+        {
             CancelSwitchCompletion();
+            if (!_wasMinimized)
+                _groupMinimizeUntilTick = Environment.TickCount64 + GroupMinimizeGraceMs;
+        }
 
         if (WindowState == WindowState.Minimized && _viewModel.IsCommandPaletteOpen)
         {

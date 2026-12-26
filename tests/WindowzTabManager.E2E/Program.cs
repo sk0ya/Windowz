@@ -38,6 +38,8 @@ internal static class Program
         if (args.Length >= 1 && args[0] == "taskbar")
         {
             Taskbar.Dump();
+            if (args.Length >= 2 && args[1] == "overflow")
+                Taskbar.DumpOverflow();
             return 0;
         }
 
@@ -77,6 +79,7 @@ internal static class Program
             ("RealTaskbar_WindowzMinimized_ClickInactiveApp", RealTaskbar_WindowzMinimized_ClickInactiveApp),
             ("RealTaskbar_ModalDialog_ClickApp", RealTaskbar_ModalDialog_ClickApp),
             ("RealTaskbar_RapidSwitching", RealTaskbar_RapidSwitching),
+            ("Probe_TaskbarOverflow", _ => { Taskbar.Dump(); Taskbar.DumpOverflow(); }),
         };
 
         var exe = ResolveWindowzExe();

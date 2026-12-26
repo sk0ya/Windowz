@@ -42,6 +42,15 @@ public partial class MainWindow
     // WPF は 1 回の復元で Activated を複数回発火するため、ワンショットのフラグではなく
     // 時間窓 (ForegroundActivationPolicy.RestoreGraceMs) で判定する。
     private long _restoredFromMinimizeTick;
+
+    /// <summary>
+    /// Windowz を最小化した直後、OS は z 順で次のウィンドウ (= 直下のアクティブなアプリ) を前景にする。
+    /// それを「ユーザーがアプリを選んだ」と取り違えて Windowz を戻さないよう、この時刻まで無視する。
+    /// アプリが本当にタスクバーから復元されたときは MINIMIZEEND が来るので解除する。
+    /// </summary>
+    private long _groupMinimizeUntilTick;
+    private const int GroupMinimizeGraceMs = 600;
+    private IntPtr _groupMinimizeHandoffWindow;
     private long _lastTaskbarClickTick;
 
     // タスクバーをクリックした瞬間にアクティブだったアプリ。
@@ -177,6 +186,13 @@ public partial class MainWindow
         if (tab == null)
             return;
 
+        if (IsForegroundLeftOverByWindowzMinimize(foreground, tab, reason))
+        {
+            // 処理済みにしないので、ユーザーが選び直したら (前景の変化・復元) 次の確認で拾う。
+            _lastReconciledForeground = IntPtr.Zero;
+            return;
+        }
+
         ActivationLog.Write("Reconcile",
             $"({reason}) fg={ActivationLog.Describe(foreground)} tab={tab.DisplayTitle} " +
             $"isActiveTab={(tab == _tabManager.ActiveTab)} windState={WindowState}");
@@ -202,6 +218,45 @@ public partial class MainWindow
             KeepWindowzDirectlyBehindActiveWindow();
             ForwardForegroundFromDisabledOwner(foreground);
         }
+    }
+
+    /// <summary>
+    /// Windowz を最小化すると OS は z 順で次のウィンドウ (= 直下のアクティブなアプリ) を前景にする。
+    /// そのアプリもすぐ最小化されるが、前景のまま最小化される (SW_SHOWMINNOACTIVE) ことがある。
+    /// どちらも「ユーザーがアプリを選んだ」のではないので、Windowz を戻してはいけない。
+    /// <list type="bullet">
+    /// <item>最小化直後の猶予中に前景になったアクティブなアプリ → その前景の受け手として覚えて無視する。</item>
+    /// <item>猶予後も、覚えたウィンドウが前景が動かないまま最小化状態なら無視し続ける。</item>
+    /// </list>
+    /// ユーザーがタスクバー等で選び直すと前景イベントか MINIMIZEEND が来て、覚えたウィンドウは解除される。
+    /// </summary>
+    private bool IsForegroundLeftOverByWindowzMinimize(IntPtr foreground, Models.TabItem tab, string reason)
+    {
+        if (WindowState != WindowState.Minimized || tab != _tabManager.ActiveTab)
+        {
+            _groupMinimizeHandoffWindow = IntPtr.Zero;
+            return false;
+        }
+
+        if (Environment.TickCount64 < _groupMinimizeUntilTick)
+        {
+            if (_groupMinimizeHandoffWindow != foreground)
+            {
+                _groupMinimizeHandoffWindow = foreground;
+                ActivationLog.Write("Reconcile", $"({reason}) ignored: foreground handed to active app by Windowz minimize");
+            }
+            return true;
+        }
+
+        if (foreground == _groupMinimizeHandoffWindow &&
+            NativeMethods.IsIconic(NativeMethods.GetAncestor(foreground, NativeMethods.GA_ROOTOWNER)))
+        {
+            return true;
+        }
+
+        // 最小化できずに見えたまま前景に残った (ハング等) → 通常どおり Windowz を戻す
+        _groupMinimizeHandoffWindow = IntPtr.Zero;
+        return false;
     }
 
     /// <summary>
