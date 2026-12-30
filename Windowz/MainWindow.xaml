@@ -75,105 +75,6 @@
             </Style.Triggers>
         </Style>
 
-        <!-- ContextMenu Style -->
-        <Style TargetType="ContextMenu">
-            <Setter Property="Background" Value="{DynamicResource MenuBackground}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
-            <Setter Property="Padding" Value="2"/>
-            <Setter Property="SnapsToDevicePixels" Value="True"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ContextMenu">
-                        <Border Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="4"
-                                Padding="{TemplateBinding Padding}"
-                                SnapsToDevicePixels="True">
-                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- MenuItem Style -->
-        <Style TargetType="MenuItem">
-            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Padding" Value="8,6"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="MenuItem">
-                        <Border x:Name="Border"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="Transparent"
-                                BorderThickness="0"
-                                CornerRadius="3"
-                                Margin="2,1"
-                                Padding="{TemplateBinding Padding}"
-                                SnapsToDevicePixels="True">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" SharedSizeGroup="MenuItemIconColumnGroup"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto" SharedSizeGroup="MenuItemShortcutColumnGroup"/>
-                                </Grid.ColumnDefinitions>
-                                <ContentPresenter x:Name="Icon"
-                                                  ContentSource="Icon"
-                                                  Width="16" Height="16"
-                                                  Margin="0,0,8,0"
-                                                  VerticalAlignment="Center"
-                                                  SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
-                                <ContentPresenter x:Name="Header"
-                                                  Grid.Column="1"
-                                                  ContentSource="Header"
-                                                  VerticalAlignment="Center"
-                                                  RecognizesAccessKey="True"
-                                                  SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
-                                <TextBlock x:Name="Shortcut"
-                                           Grid.Column="2"
-                                           Text="{TemplateBinding InputGestureText}"
-                                           Margin="16,0,0,0"
-                                           VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                            </Grid>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="Icon" Value="{x:Null}">
-                                <Setter TargetName="Icon" Property="Visibility" Value="Collapsed"/>
-                            </Trigger>
-                            <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="Border" Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Separator Style for ContextMenu -->
-        <Style TargetType="Separator">
-            <Setter Property="Background" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
-            <Setter Property="Margin" Value="4,4,4,4"/>
-            <Setter Property="Height" Value="1"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Separator">
-                        <Border Background="{TemplateBinding Background}"
-                                Height="{TemplateBinding Height}"
-                                Margin="{TemplateBinding Margin}"
-                                SnapsToDevicePixels="True"/>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <!-- Tab Item Style (horizontal mode - bottom accent) -->
         <Style x:Key="TabItemStyle" TargetType="Border">
             <Setter Property="Background" Value="Transparent"/>
@@ -234,29 +135,6 @@
                     MouseRightButtonUp="TabItem_MouseRightButtonUp"
                     MouseDown="TabItem_MouseDown"
                     Tag="{Binding}">
-                <Border.ContextMenu>
-                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened" Closed="TabContextMenu_Closed">
-                        <MenuItem Header="Startup に登録" Click="ToggleStartup_Click" Tag="{Binding}"/>
-                        <MenuItem Header="QuickLaunch に登録" Click="ToggleQuickLaunch_Click" Tag="{Binding}"/>
-                        <Separator Tag="RegistrationSep"/>
-                        <MenuItem Header="ファイルパスをコピー" Click="CopyExePath_Click" Tag="{Binding}"/>
-                        <MenuItem Header="エクスプローラーで開く" Click="OpenInExplorer_Click" Tag="{Binding}"/>
-                        <Separator Tag="FileOpsSep"/>
-                        <MenuItem Header="タブ名を変更" Click="RenameTab_Click" Tag="{Binding}"/>
-                        <Separator Tag="AutoEmbedSep"/>
-                        <MenuItem Header="自動埋め込みから除外" Click="ToggleAutoEmbedExclusion_Click" Tag="{Binding}"/>
-                        <Separator Tag="TileSeparator"/>
-                        <MenuItem Header="タイル表示" Click="TileSelectedTabs_Click" Tag="{Binding}"/>
-                        <MenuItem Header="タイル表示を解除" Click="ReleaseTile_Click" Tag="{Binding}"/>
-                        <Separator Tag="PinSeparator"/>
-                        <MenuItem Header="左半分に固定" Click="PinTabLeft_Click" Tag="{Binding}"/>
-                        <MenuItem Header="右半分に固定" Click="PinTabRight_Click" Tag="{Binding}"/>
-                        <MenuItem Header="固定を解除" Click="UnpinTab_Click" Tag="{Binding}"/>
-                        <Separator Tag="CloseSep"/>
-                        <MenuItem Header="タブ管理を解除" Click="ReleaseEmbed_Click" Tag="{Binding}"/>
-                        <MenuItem Header="閉じる" Click="CloseTab_Click" Tag="{Binding}"/>
-                    </ContextMenu>
-                </Border.ContextMenu>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Image Source="{Binding Icon}" Width="16" Height="16"
                            Margin="0,0,6,0" VerticalAlignment="Center"/>
@@ -295,29 +173,6 @@
                     MouseRightButtonUp="TabItem_MouseRightButtonUp"
                     MouseDown="TabItem_MouseDown"
                     Tag="{Binding}">
-                <Border.ContextMenu>
-                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened" Closed="TabContextMenu_Closed">
-                        <MenuItem Header="Startup に登録" Click="ToggleStartup_Click" Tag="{Binding}"/>
-                        <MenuItem Header="QuickLaunch に登録" Click="ToggleQuickLaunch_Click" Tag="{Binding}"/>
-                        <Separator Tag="RegistrationSep"/>
-                        <MenuItem Header="ファイルパスをコピー" Click="CopyExePath_Click" Tag="{Binding}"/>
-                        <MenuItem Header="エクスプローラーで開く" Click="OpenInExplorer_Click" Tag="{Binding}"/>
-                        <Separator Tag="FileOpsSep"/>
-                        <MenuItem Header="タブ名を変更" Click="RenameTab_Click" Tag="{Binding}"/>
-                        <Separator Tag="AutoEmbedSep"/>
-                        <MenuItem Header="自動埋め込みから除外" Click="ToggleAutoEmbedExclusion_Click" Tag="{Binding}"/>
-                        <Separator Tag="TileSeparator"/>
-                        <MenuItem Header="タイル表示" Click="TileSelectedTabs_Click" Tag="{Binding}"/>
-                        <MenuItem Header="タイル表示を解除" Click="ReleaseTile_Click" Tag="{Binding}"/>
-                        <Separator Tag="PinSeparator"/>
-                        <MenuItem Header="左半分に固定" Click="PinTabLeft_Click" Tag="{Binding}"/>
-                        <MenuItem Header="右半分に固定" Click="PinTabRight_Click" Tag="{Binding}"/>
-                        <MenuItem Header="固定を解除" Click="UnpinTab_Click" Tag="{Binding}"/>
-                        <Separator Tag="CloseSep"/>
-                        <MenuItem Header="タブ管理を解除" Click="ReleaseEmbed_Click" Tag="{Binding}"/>
-                        <MenuItem Header="閉じる" Click="CloseTab_Click" Tag="{Binding}"/>
-                    </ContextMenu>
-                </Border.ContextMenu>
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -363,29 +218,6 @@
                     Tag="{Binding}"
                     HorizontalAlignment="Center"
                     Padding="8,6">
-                <Border.ContextMenu>
-                    <ContextMenu Tag="{Binding}" Opened="TabContextMenu_Opened" Closed="TabContextMenu_Closed">
-                        <MenuItem Header="Startup に登録" Click="ToggleStartup_Click" Tag="{Binding}"/>
-                        <MenuItem Header="QuickLaunch に登録" Click="ToggleQuickLaunch_Click" Tag="{Binding}"/>
-                        <Separator Tag="RegistrationSep"/>
-                        <MenuItem Header="ファイルパスをコピー" Click="CopyExePath_Click" Tag="{Binding}"/>
-                        <MenuItem Header="エクスプローラーで開く" Click="OpenInExplorer_Click" Tag="{Binding}"/>
-                        <Separator Tag="FileOpsSep"/>
-                        <MenuItem Header="タブ名を変更" Click="RenameTab_Click" Tag="{Binding}"/>
-                        <Separator Tag="AutoEmbedSep"/>
-                        <MenuItem Header="自動埋め込みから除外" Click="ToggleAutoEmbedExclusion_Click" Tag="{Binding}"/>
-                        <Separator Tag="TileSeparator"/>
-                        <MenuItem Header="タイル表示" Click="TileSelectedTabs_Click" Tag="{Binding}"/>
-                        <MenuItem Header="タイル表示を解除" Click="ReleaseTile_Click" Tag="{Binding}"/>
-                        <Separator Tag="PinSeparator"/>
-                        <MenuItem Header="左半分に固定" Click="PinTabLeft_Click" Tag="{Binding}"/>
-                        <MenuItem Header="右半分に固定" Click="PinTabRight_Click" Tag="{Binding}"/>
-                        <MenuItem Header="固定を解除" Click="UnpinTab_Click" Tag="{Binding}"/>
-                        <Separator Tag="CloseSep"/>
-                        <MenuItem Header="タブ管理を解除" Click="ReleaseEmbed_Click" Tag="{Binding}"/>
-                        <MenuItem Header="閉じる" Click="CloseTab_Click" Tag="{Binding}"/>
-                    </ContextMenu>
-                </Border.ContextMenu>
                 <Image Source="{Binding Icon}" Width="16" Height="16"
                        VerticalAlignment="Center" ToolTip="{Binding DisplayTitle}"/>
             </Border>
@@ -510,24 +342,23 @@
                             <ContextMenu x:Name="MainMenu">
                                 <MenuItem Header="Webタブを開く" Click="OpenWebTab_Click">
                                     <MenuItem.Icon>
-                                        <ui:SymbolIcon Symbol="Globe24" FontSize="14" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        <ui:SymbolIcon Symbol="Globe20" FontSize="16" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                     </MenuItem.Icon>
                                 </MenuItem>
-                                <Separator/>
                                 <MenuItem Header="Quick Launch" Click="OpenQuickLaunchTab_Click">
                                     <MenuItem.Icon>
-                                        <ui:SymbolIcon Symbol="Flash24" FontSize="14" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        <ui:SymbolIcon Symbol="Flash20" FontSize="16" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                     </MenuItem.Icon>
                                 </MenuItem>
                                 <MenuItem Header="設定" Click="OpenSettingsTab_Click">
                                     <MenuItem.Icon>
-                                        <ui:SymbolIcon Symbol="Settings24" FontSize="14" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        <ui:SymbolIcon Symbol="Settings20" FontSize="16" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                     </MenuItem.Icon>
                                 </MenuItem>
                                 <Separator/>
                                 <MenuItem Header="閉じる" InputGestureText="Alt+F4" Click="CloseButton_Click">
                                     <MenuItem.Icon>
-                                        <ui:SymbolIcon Symbol="Dismiss24" FontSize="14" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                        <ui:SymbolIcon Symbol="Dismiss20" FontSize="16" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
                                     </MenuItem.Icon>
                                 </MenuItem>
                             </ContextMenu>

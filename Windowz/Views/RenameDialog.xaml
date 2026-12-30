@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         Title="タブ名を変更"
-        Width="350" Height="140"
+        Width="350" SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStyle="ToolWindow"
         Background="{DynamicResource ApplicationBackgroundBrush}">

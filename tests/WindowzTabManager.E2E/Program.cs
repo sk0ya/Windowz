@@ -71,6 +71,7 @@ internal static class Program
             ("RapidSwitching_TaskbarAndTabs", RapidSwitching_TaskbarAndTabs),
             ("ModalDialogOnInactiveTab_TaskbarClick", ModalDialogOnInactiveTab_TaskbarClick),
             ("PinnedApp_SettingsItemsAreClickable", PinnedApp_SettingsItemsAreClickable),
+            ("TabContextMenu_SubmenusStayOpenAndWork", TabContextMenu_SubmenusStayOpenAndWork),
             // ── 本物のタスクバーをクリックする ──
             ("RealTaskbar_ClickInactiveApp_SwitchesTab", RealTaskbar_ClickInactiveApp_SwitchesTab),
             ("RealTaskbar_ClickActiveApp_FromOtherApp", RealTaskbar_ClickActiveApp_FromOtherApp),
@@ -412,6 +413,7 @@ internal static class Program
         if (!WaitUntil(() => fx.IsSettingsTabSelected("GeneralTab"), 3000))
             throw new Exception("設定が表示されない");
         fx.ClickElement(AppA, right: true);
+        fx.ClickElement("レイアウト");
         fx.ClickElement("左半分に固定");
         if (!WaitUntil(() => !IsIconic(fx.A), 3000))
             throw new Exception("A が固定表示されない\n" + fx.DumpState());
@@ -428,6 +430,58 @@ internal static class Program
             Pump(800); // 遅れて来るレイアウト更新で選択が戻されないこと
             if (!fx.IsSettingsTabSelected(id))
                 throw new Exception($"設定の {id} をクリックしても選択されない\n" + fx.DumpState());
+        }
+    }
+
+    private static void TabContextMenu_SubmenusStayOpenAndWork(Fixture fx)
+    {
+        // アプリのタブを表示中に右クリックしても、前景の受け渡しでメニューが閉じないこと
+        fx.ClickTab(AppB);
+        fx.AssertGroup(fx.B, "前提");
+
+        fx.ClickElement(AppB, right: true);
+        fx.ClickElement("アプリ");
+        Pump(1000);
+        if (fx.FindElement("ファイルパスをコピー") == null)
+            throw new Exception("アプリのサブメニューが開いたままにならない\n" + fx.DumpState());
+        fx.ClickElement("Quick Launch に登録");
+        var settingsPath = Path.Combine(fx.DataDir, "settings.json");
+        if (!WaitUntil(() => HasQuickLaunchApp(settingsPath), 5000, pollMs: 100))
+            throw new Exception("Quick Launch に登録されない");
+        fx.AssertGroup(fx.B, "メニューを閉じた後");
+
+        fx.ClickElement(AppB, right: true);
+        fx.ClickElement("レイアウト");
+        Pump(1000);
+        fx.ClickElement("左半分に固定");
+        Pump(500);
+        fx.ClickElement(AppB, right: true);
+        fx.ClickElement("レイアウト");
+        fx.ClickElement("固定を解除"); // 固定できていなければこの項目は出ない
+        fx.AssertGroup(fx.B, "固定を解除した後");
+
+        fx.ClickElement(AppB, right: true);
+        fx.ClickElement("タブ名を変更");
+        // 開いたダイアログが前景を保ち、キー入力を受けられること
+        Pump(800);
+        if (Pid(GetForegroundWindow()) != (uint)fx.WindowzProcess.Id || GetForegroundWindow() == fx.W)
+            throw new Exception("タブ名の変更ダイアログが前景にならない\n" + fx.DumpState());
+        fx.ClickElement("キャンセル");
+        fx.AssertGroup(fx.B, "ダイアログを閉じた後");
+    }
+
+    private static bool HasQuickLaunchApp(string settingsPath)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(settingsPath));
+            return doc.RootElement.EnumerateObject().Any(p =>
+                p.Name.Equals("quickLaunchApps", StringComparison.OrdinalIgnoreCase) &&
+                p.Value.ValueKind == JsonValueKind.Array && p.Value.GetArrayLength() > 0);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            return false; // 書き込み途中
         }
     }
 

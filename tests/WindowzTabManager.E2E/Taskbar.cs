@@ -107,7 +107,9 @@ internal static class Taskbar
                 break;
             rc = now;
         }
-        Win32.Click((int)(rc.Left + rc.Width / 2), (int)(rc.Top + rc.Height / 2));
+        // Windowz は前景になった時点のカーソル位置で「タスクバーの再クリック」を判定する。
+        // 実際の操作ではカーソルはタスクバー上に残るので、すぐには戻さない。
+        Win32.Click((int)(rc.Left + rc.Width / 2), (int)(rc.Top + rc.Height / 2), stayMs: 400);
 
         // まれにクリックがジャンプリスト表示として扱われる。Windowz の動作とは無関係なので結果に数えない
         if (Win32.WaitUntil(IsJumpListForeground, 150, 15))

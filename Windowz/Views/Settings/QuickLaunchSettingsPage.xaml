@@ -150,13 +150,20 @@
                                     </Border.Style>
                                     <Border.ContextMenu>
                                         <ContextMenu>
-                                            <MenuItem Header="Run"
+                                            <MenuItem Header="実行"
                                                       Command="{Binding DataContext.RunQuickLaunchAppCommand, Source={x:Reference Name=QuickLaunchPathBox}}"
-                                                      CommandParameter="{Binding}"/>
-                                            <Separator/>
-                                            <MenuItem Header="Remove"
+                                                      CommandParameter="{Binding}">
+                                                <MenuItem.Icon>
+                                                    <ui:SymbolIcon Symbol="Play20" FontSize="16" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                                </MenuItem.Icon>
+                                            </MenuItem>
+                                            <MenuItem Header="削除"
                                                       Command="{Binding DataContext.RemoveQuickLaunchAppCommand, Source={x:Reference Name=QuickLaunchPathBox}}"
-                                                      CommandParameter="{Binding}"/>
+                                                      CommandParameter="{Binding}">
+                                                <MenuItem.Icon>
+                                                    <ui:SymbolIcon Symbol="Delete20" FontSize="16" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                                </MenuItem.Icon>
+                                            </MenuItem>
                                         </ContextMenu>
                                     </Border.ContextMenu>
                                     <Grid>

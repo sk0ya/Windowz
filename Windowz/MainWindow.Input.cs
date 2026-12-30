@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
 
 namespace WindowzTabManager;
 
@@ -56,46 +57,32 @@ public partial class MainWindow
             return;
 
         var menu = new ContextMenu();
-        menu.Style = (Style)FindResource(typeof(ContextMenu));
 
         // Show fold/unfold option for vertical tab bar
         if (_currentTabPosition is "Left" or "Right")
         {
-            if (_isTabBarCollapsed)
-            {
-                var expandItem = new MenuItem { Header = "折りたたみ解除" };
-                expandItem.Click += (s, args) => ToggleTabBarCollapsed();
-                menu.Items.Add(expandItem);
-            }
-            else
-            {
-                var collapseItem = new MenuItem { Header = "折りたたみ" };
-                collapseItem.Click += (s, args) => ToggleTabBarCollapsed();
-                menu.Items.Add(collapseItem);
-            }
+            menu.Items.Add(_isTabBarCollapsed
+                ? CreateMenuItem("タブバーを展開", SymbolRegular.PanelLeftExpand20, (_, _) => ToggleTabBarCollapsed())
+                : CreateMenuItem("タブバーを折りたたむ", SymbolRegular.PanelLeftContract20, (_, _) => ToggleTabBarCollapsed()));
             menu.Items.Add(new Separator());
         }
 
-        var minimizeItem = new MenuItem { Header = "最小化" };
-        minimizeItem.Click += (s, args) => WindowState = WindowState.Minimized;
-        menu.Items.Add(minimizeItem);
+        menu.Items.Add(CreateMenuItem("最小化", SymbolRegular.Subtract20,
+            (_, _) => WindowState = WindowState.Minimized));
 
-        var maximizeItem = new MenuItem
-        {
-            Header = WindowState == WindowState.Maximized ? "元に戻す" : "最大化"
-        };
-        maximizeItem.Click += (s, args) =>
-            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        menu.Items.Add(maximizeItem);
+        bool isMaximized = WindowState == WindowState.Maximized;
+        menu.Items.Add(CreateMenuItem(
+            isMaximized ? "元に戻す" : "最大化",
+            isMaximized ? SymbolRegular.SquareMultiple20 : SymbolRegular.Maximize20,
+            (_, _) => WindowState = isMaximized ? WindowState.Normal : WindowState.Maximized));
 
         menu.Items.Add(new Separator());
 
-        var closeItem = new MenuItem { Header = "閉じる" };
-        closeItem.Click += (s, args) => Close();
+        var closeItem = CreateMenuItem("閉じる", SymbolRegular.Dismiss20, (_, _) => Close());
+        closeItem.InputGestureText = "Alt+F4";
         menu.Items.Add(closeItem);
 
-        menu.PlacementTarget = TabScrollViewer;
-        menu.IsOpen = true;
+        OpenTabBarMenu(menu, TabScrollViewer);
         e.Handled = true;
     }
 

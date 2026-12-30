@@ -295,9 +295,12 @@ public partial class MainWindow
 
         // Windowz 上でマウスボタンを押している間 (タブのドラッグ開始・ボタン操作の途中) は
         // 前景を managed ウィンドウへ渡さない。渡すとマウスキャプチャが外れてドラッグが壊れる。
-        // 離したあと定期確認が拾う。
+        // 右クリックメニューも、開く前後に前景を渡すと閉じてしまう。
+        // 離したあと・メニューを閉じたあとに定期確認が拾う。
         return foreground == _mainWindowHandle &&
-               (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+               (_isTabBarMenuOpen ||
+                (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0 ||
+                (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RBUTTON) & 0x8000) != 0);
     }
 
     private void ReconcileWindowzForeground(bool changed, string reason)

@@ -200,7 +200,7 @@ internal static class Win32
         return false;
     }
 
-    public static void Click(int x, int y, bool right = false)
+    public static void Click(int x, int y, bool right = false, int stayMs = 30)
     {
         GetCursorPos(out var saved);
         SetCursorPos(x, y);
@@ -211,7 +211,7 @@ internal static class Win32
             throw new InvalidOperationException($"SendInput 失敗: {Marshal.GetLastWin32Error()}");
         Pump(30);
         SendInput(1, [up], Marshal.SizeOf<INPUT>());
-        Pump(30);
+        Pump(stayMs);
         SetCursorPos(saved.X, saved.Y);
     }
 

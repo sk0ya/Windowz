@@ -76,9 +76,13 @@
 
                                     <Border.ContextMenu>
                                         <ContextMenu>
-                                            <MenuItem Header="Remove"
+                                            <MenuItem Header="削除"
                                                       Command="{Binding DataContext.RemoveStartupApplicationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                      CommandParameter="{Binding}"/>
+                                                      CommandParameter="{Binding}">
+                                                <MenuItem.Icon>
+                                                    <ui:SymbolIcon Symbol="Delete20" FontSize="16" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                                </MenuItem.Icon>
+                                            </MenuItem>
                                         </ContextMenu>
                                     </Border.ContextMenu>
 
