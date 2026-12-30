@@ -101,6 +101,7 @@ internal static class Win32
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32")] public static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32")] public static extern IntPtr WindowFromPoint(POINT p);
     [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32")] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
     [DllImport("user32")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -199,13 +200,13 @@ internal static class Win32
         return false;
     }
 
-    public static void Click(int x, int y)
+    public static void Click(int x, int y, bool right = false)
     {
         GetCursorPos(out var saved);
         SetCursorPos(x, y);
         Pump(30);
-        var down = new INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = 0x0002 } };
-        var up = new INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = 0x0004 } };
+        var down = new INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = right ? 0x0008u : 0x0002u } };
+        var up = new INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = right ? 0x0010u : 0x0004u } };
         if (SendInput(1, [down], Marshal.SizeOf<INPUT>()) != 1)
             throw new InvalidOperationException($"SendInput 失敗: {Marshal.GetLastWin32Error()}");
         Pump(30);

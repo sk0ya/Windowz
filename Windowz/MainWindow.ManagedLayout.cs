@@ -553,8 +553,42 @@ public partial class MainWindow
                 _topManagedWindowHwnd = RaiseTileWindowsAboveWindowz(windHwnd, keepHandles);
             }, ManagedWindowEventIgnoreDurationMs);
         }
+        else if (keepHandles.Count == 1)
+        {
+            PlacePinnedWindowBehindWindowz(keepHandles.First(), windHwnd);
+        }
 
         UpdateTileSplitterOverlay(pinnedHalf, fractions);
+    }
+
+    /// <summary>
+    /// ピン留め側だけがウィンドウで、もう半分が設定・Web タブのときの重なり順。
+    /// ピン留めウィンドウは Windowz の穴越しに見えるので、Windowz のすぐ下に置く。
+    /// 揃えないと間に挟まった無関係なアプリが穴から見え、クリックもそちらへ届く。
+    /// </summary>
+    private void PlacePinnedWindowBehindWindowz(IntPtr pinnedHandle, IntPtr windHwnd)
+    {
+        // ピン留めアプリ (かそのダイアログ) を操作中なら、すでに手前にあるので動かさない
+        if (IsInSameWindowGroup(NativeMethods.GetForegroundWindow(), pinnedHandle) ||
+            NativeMethods.GetWindow(windHwnd, NativeMethods.GW_HWNDNEXT) == pinnedHandle)
+        {
+            return;
+        }
+
+        RunManagedWindowSync(() =>
+        {
+            NativeMethods.SetWindowPos(
+                pinnedHandle,
+                windHwnd,
+                0,
+                0,
+                0,
+                0,
+                NativeMethods.SWP_NOMOVE |
+                NativeMethods.SWP_NOSIZE |
+                NativeMethods.SWP_NOACTIVATE |
+                NativeMethods.SWP_ASYNCWINDOWPOS);
+        }, ManagedWindowEventIgnoreDurationMs);
     }
 
     private void ApplyPinnedHalfInAppLayout(

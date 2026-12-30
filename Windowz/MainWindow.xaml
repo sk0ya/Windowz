@@ -580,12 +580,13 @@
                       UseLayoutRounding="True" SnapsToDevicePixels="True"/>
 
                 <!-- Mixed WPF/external layouts keep the splitter overlay in-window.
-                     All-external layouts use a separate transparent overlay window. -->
+                     All-external layouts use a separate transparent overlay window.
+                     Background は指定しない: Transparent でも当たり判定を持ち、下の設定画面の
+                     クリックをすべて奪う。分割線 (子要素) だけが反応すればよい。 -->
                 <Canvas x:Name="TileSplitterCanvas"
                         Panel.ZIndex="40"
                         Visibility="Collapsed"
                         ClipToBounds="True"
-                        Background="Transparent"
                         UseLayoutRounding="True"
                         SnapsToDevicePixels="True"/>
 

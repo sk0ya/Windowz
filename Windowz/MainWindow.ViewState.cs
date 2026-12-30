@@ -252,6 +252,9 @@ public partial class MainWindow
 
     #region Content Tabs
 
+    // ContentTabContent に最後に表示したコンテンツのキー
+    private string? _shownContentKey;
+
     private void ShowContentTab(string? contentKey)
     {
         UserControl? page = contentKey switch
@@ -268,7 +271,14 @@ public partial class MainWindow
 
         if (page != null)
         {
-            if (page is SettingsTabsPage settingsTabsPage)
+            // タイル・ピン留めではレイアウト更新 (Windowz のアクティブ化など) のたびに呼ばれる。
+            // 表示中のページで設定タブを選び直すと、ユーザーがクリックした項目が初期タブへ戻り、
+            // 一覧も再読込されて選択が消えるため、新しく表示するときだけ初期化する。
+            bool alreadyShown = ReferenceEquals(ContentTabContent.Content, page) &&
+                                _shownContentKey == contentKey;
+            _shownContentKey = contentKey;
+
+            if (!alreadyShown && page is SettingsTabsPage settingsTabsPage)
             {
                 var targetKey = contentKey == "SettingsHub"
                     ? _pendingSettingsContentKey

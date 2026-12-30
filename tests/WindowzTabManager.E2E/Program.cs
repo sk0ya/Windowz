@@ -70,6 +70,7 @@ internal static class Program
             ("ClickIntoApp_KeepsWindowzBehind", ClickIntoApp_KeepsWindowzBehind),
             ("RapidSwitching_TaskbarAndTabs", RapidSwitching_TaskbarAndTabs),
             ("ModalDialogOnInactiveTab_TaskbarClick", ModalDialogOnInactiveTab_TaskbarClick),
+            ("PinnedApp_SettingsItemsAreClickable", PinnedApp_SettingsItemsAreClickable),
             // ── 本物のタスクバーをクリックする ──
             ("RealTaskbar_ClickInactiveApp_SwitchesTab", RealTaskbar_ClickInactiveApp_SwitchesTab),
             ("RealTaskbar_ClickActiveApp_FromOtherApp", RealTaskbar_ClickActiveApp_FromOtherApp),
@@ -403,6 +404,33 @@ internal static class Program
         fx.AssertGroup(fx.A, "A をタスクバーから選ぶとタブ A へ、前景はダイアログ", expectedForeground: dlg);
     }
 
+    private static void PinnedApp_SettingsItemsAreClickable(Fixture fx)
+    {
+        // 右半分に設定を表示し、A を左半分に固定する
+        fx.ClickElement("MenuButton", AutomationElement.AutomationIdProperty);
+        fx.ClickElement("設定");
+        if (!WaitUntil(() => fx.IsSettingsTabSelected("GeneralTab"), 3000))
+            throw new Exception("設定が表示されない");
+        fx.ClickElement(AppA, right: true);
+        fx.ClickElement("左半分に固定");
+        if (!WaitUntil(() => !IsIconic(fx.A), 3000))
+            throw new Exception("A が固定表示されない\n" + fx.DumpState());
+        Pump(500);
+
+        foreach (var id in new[] { "HotkeyTab", "StartupTab", "AppLaunchTab" })
+        {
+            // 固定したアプリを操作した後に設定の項目をクリックする
+            fx.ClickInsideApp(fx.A);
+            if (!WaitUntil(() => GetForegroundWindow() == fx.A, 2000))
+                throw new Exception("固定したアプリが前景にならない\n" + fx.DumpState());
+            Pump(400);
+            fx.ClickElement(id, AutomationElement.AutomationIdProperty);
+            Pump(800); // 遅れて来るレイアウト更新で選択が戻されないこと
+            if (!fx.IsSettingsTabSelected(id))
+                throw new Exception($"設定の {id} をクリックしても選択されない\n" + fx.DumpState());
+        }
+    }
+
     // ─────────────────────────── 本物のタスクバー ───────────────────────────
 
     private static string AppIdOf(string testAppTitle) => "WindowzE2E." + testAppTitle;
@@ -688,8 +716,48 @@ internal static class Program
             }
             if (Environment.GetEnvironmentVariable("E2E_VERBOSE") == "1")
                 Console.WriteLine($"    click tab '{title}' at {rc} ({el.Current.ControlType.ProgrammaticName})");
-            Click((int)(rc.Left + rc.Width / 2), (int)(rc.Top + rc.Height / 2));
+            ClickOwned((int)(rc.Left + rc.Width / 2), (int)(rc.Top + rc.Height / 2));
         }
+
+        /// <summary>Windowz のウィンドウ (メニューのポップアップを含む) から要素を探す。</summary>
+        public AutomationElement? FindElement(string value, AutomationProperty? property = null)
+        {
+            var condition = new PropertyCondition(property ?? AutomationElement.NameProperty, value);
+            foreach (var h in TopLevelWindows((uint)WindowzProcess.Id).Where(IsWindowVisible))
+            {
+                try
+                {
+                    var el = AutomationElement.FromHandle(h).FindFirst(TreeScope.Subtree, condition);
+                    if (el != null && !el.Current.BoundingRectangle.IsEmpty) return el;
+                }
+                catch (ElementNotAvailableException) { }
+            }
+            return null;
+        }
+
+        public void ClickElement(string value, AutomationProperty? property = null, bool right = false)
+        {
+            AutomationElement? el = null;
+            if (!WaitUntil(() => (el = FindElement(value, property)) != null, 3000, pollMs: 100))
+                throw new Exception($"要素 '{value}' が見つからない");
+            Pump(200); // メニューの表示アニメーションを待つ
+            var rc = el!.Current.BoundingRectangle;
+            ClickOwned((int)(rc.Left + rc.Width / 2), (int)(rc.Top + rc.Height / 2), right);
+        }
+
+        /// <summary>テスト対象以外 (普段使いの Windowz など) を誤ってクリックしないよう、相手を確かめて押す。</summary>
+        private void ClickOwned(int x, int y, bool right = false)
+        {
+            var target = WindowFromPoint(new POINT { X = x, Y = y });
+            uint pid = Pid(target);
+            if (pid != (uint)WindowzProcess.Id && !_appPids.Contains(pid))
+                throw new Exception($"({x},{y}) にテスト対象外のウィンドウがある: {Describe(target)}\n" + DumpState());
+            Click(x, y, right);
+        }
+
+        public bool IsSettingsTabSelected(string automationId) =>
+            FindElement(automationId, AutomationElement.AutomationIdProperty) is { } el &&
+            ((SelectionItemPattern)el.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected;
 
         public string DescribeTabLayout()
         {
@@ -709,13 +777,13 @@ internal static class Program
         public void ClickChrome()
         {
             GetWindowRect(W, out var r);
-            Click(r.Left + r.Width / 2, r.Top + 12);
+            ClickOwned(r.Left + r.Width / 2, r.Top + 12);
         }
 
         public void ClickInsideApp(IntPtr app)
         {
             GetWindowRect(app, out var r);
-            Click(r.Left + r.Width / 2, r.Top + r.Height * 2 / 3);
+            ClickOwned(r.Left + r.Width / 2, r.Top + r.Height * 2 / 3);
         }
 
         public void ClickCenterOf(IntPtr h)
